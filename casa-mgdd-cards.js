@@ -13,7 +13,7 @@
  * casa-mgdd-laundry-program-card, casa-mgdd-laundry-tile-card,
  * casa-mgdd-purifier-tile-card, casa-mgdd-temperature-card.
  *
- * Version: 1.119.3
+ * Version: 1.119.4
  */
 
 // Inter, chiesto una volta sola per pagina.
@@ -18169,11 +18169,14 @@ class LaundryProgramCard extends HTMLElement {
     const html = '<div class="lpq' + (dark ? ' lp-dark' : '') + '"><div class="lp">' +
       '<div class="lp-bar"><button class="lp-back" data-act="back" aria-label="Indietro">' + ldIco('chevron-left') + '</button><h1>Programma lavaggio</h1></div>' +
       this._avviso(m) + this._pillole(m) +
+      // Scollegata: solo l'avviso e la pillola, non c'e' niente da scegliere o leggere (richiesta
+      // dell'utente, 29/11/2026). Le scelte salvate restano in input_text e tornano col collegamento.
+      (!m.conn ? '</div></div>' :
       // Programmata o in corso: solo stato e impostazioni (come il mockup v2). Preferiti, programmi
       // e opzioni non servono: per cambiare si annulla e si riprogramma.
       '<div class="lp-grid' + (hero ? '' : ' lp-nohero') + (solo ? ' lp-solo' : '') + '">' + (hero ? '<div class="lp-col lp-heroa">' + hero + '</div>' : '') +
       (solo ? '' : '<div class="lp-col lp-main">' + this._preferiti() + this._programma() + this._opzioni() + '</div>') +
-      '<div class="lp-col lp-act">' + act + '</div></div></div></div>';
+      '<div class="lp-col lp-act">' + act + '</div></div></div></div>');
     const pos = this._posizioni();
     mgddPaint(this, LP_STYLES, html);
     this._rimetti(pos);
