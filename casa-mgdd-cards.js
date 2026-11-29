@@ -13,7 +13,7 @@
  * casa-mgdd-laundry-program-card, casa-mgdd-laundry-tile-card,
  * casa-mgdd-purifier-tile-card, casa-mgdd-temperature-card.
  *
- * Version: 1.119.2
+ * Version: 1.119.3
  */
 
 // Inter, chiesto una volta sola per pagina.
@@ -18162,14 +18162,17 @@ class LaundryProgramCard extends HTMLElement {
     // Il riepilogo in testa c'e' solo con un lavaggio gia' impostato (programmato o in
     // corso): prima di scegliere non dice niente di nuovo, parte e fine stanno in "Quando".
     const hero = prog ? this._heroProgrammata(m, now) : corso ? this._inCorso(m, now) : '';
-    const act = (prog ? this._programmata(m, now) : this._quando(m, now)) + this._messaggio();
+    // In corso: solo cosa sta facendo e con quali impostazioni (niente da programmare finche' lava)
+    const solo = prog || corso;
+    const act = (prog ? this._programmata(m, now) : corso ? '<div class="lp-c"><div class="lp-lbl">Impostato sulla lavatrice</div>' + this._impostazioniMacchina() + '</div>' :
+      this._quando(m, now)) + this._messaggio();
     const html = '<div class="lpq' + (dark ? ' lp-dark' : '') + '"><div class="lp">' +
       '<div class="lp-bar"><button class="lp-back" data-act="back" aria-label="Indietro">' + ldIco('chevron-left') + '</button><h1>Programma lavaggio</h1></div>' +
       this._avviso(m) + this._pillole(m) +
-      // Programmata: solo stato, impostazioni e Annulla (come il mockup v2). Preferiti, programmi
+      // Programmata o in corso: solo stato e impostazioni (come il mockup v2). Preferiti, programmi
       // e opzioni non servono: per cambiare si annulla e si riprogramma.
-      '<div class="lp-grid' + (hero ? '' : ' lp-nohero') + (prog ? ' lp-solo' : '') + '">' + (hero ? '<div class="lp-col lp-heroa">' + hero + '</div>' : '') +
-      (prog ? '' : '<div class="lp-col lp-main">' + this._preferiti() + this._programma() + this._opzioni() + '</div>') +
+      '<div class="lp-grid' + (hero ? '' : ' lp-nohero') + (solo ? ' lp-solo' : '') + '">' + (hero ? '<div class="lp-col lp-heroa">' + hero + '</div>' : '') +
+      (solo ? '' : '<div class="lp-col lp-main">' + this._preferiti() + this._programma() + this._opzioni() + '</div>') +
       '<div class="lp-col lp-act">' + act + '</div></div></div></div>';
     const pos = this._posizioni();
     mgddPaint(this, LP_STYLES, html);
