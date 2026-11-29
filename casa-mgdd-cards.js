@@ -13,7 +13,7 @@
  * casa-mgdd-laundry-program-card, casa-mgdd-laundry-tile-card,
  * casa-mgdd-purifier-tile-card, casa-mgdd-temperature-card.
  *
- * Version: 1.119.4
+ * Version: 1.119.5
  */
 
 // Inter, chiesto una volta sola per pagina.
@@ -18382,7 +18382,7 @@ class LaundryProgramCard extends HTMLElement {
   _avviso(m) {
     const ban = (cls, ico, tit, testo) => '<div class="lp-ban lp-ban-' + cls + '">' + ldIco(ico) + '<div><b>' + tit + '</b><p>' + testo + '</p></div></div>';
     if (!m.conn) {
-      return ban('r', 'wifi-off', 'Lavatrice non raggiungibile', 'Accendila e premi il tasto <b>Remote Start</b> (icona Wi‑Fi). Quando si collega la pagina si aggiorna da sola; le impostazioni restano salvate qui.');
+      return ban('r', 'wifi-off', 'Lavatrice non raggiungibile', 'Accendila e premi il tasto <b>Remote Start</b> (icona Wi‑Fi). Quando si collega la pagina si aggiorna da sola.');
     }
     if (m.rc === 'Temporary Locked') {
       return ban('n', 'timer-sand', 'La lavatrice è occupata', 'Sta eseguendo un comando: tra qualche secondo torna disponibile.');
