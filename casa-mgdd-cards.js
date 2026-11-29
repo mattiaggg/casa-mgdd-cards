@@ -13,7 +13,7 @@
  * casa-mgdd-laundry-program-card, casa-mgdd-laundry-tile-card,
  * casa-mgdd-purifier-tile-card, casa-mgdd-temperature-card.
  *
- * Version: 1.119.1
+ * Version: 1.119.2
  */
 
 // Inter, chiesto una volta sola per pagina.
@@ -18166,8 +18166,10 @@ class LaundryProgramCard extends HTMLElement {
     const html = '<div class="lpq' + (dark ? ' lp-dark' : '') + '"><div class="lp">' +
       '<div class="lp-bar"><button class="lp-back" data-act="back" aria-label="Indietro">' + ldIco('chevron-left') + '</button><h1>Programma lavaggio</h1></div>' +
       this._avviso(m) + this._pillole(m) +
-      '<div class="lp-grid' + (hero ? '' : ' lp-nohero') + '">' + (hero ? '<div class="lp-col lp-heroa">' + hero + '</div>' : '') +
-      '<div class="lp-col lp-main">' + this._preferiti() + this._programma() + this._opzioni() + '</div>' +
+      // Programmata: solo stato, impostazioni e Annulla (come il mockup v2). Preferiti, programmi
+      // e opzioni non servono: per cambiare si annulla e si riprogramma.
+      '<div class="lp-grid' + (hero ? '' : ' lp-nohero') + (prog ? ' lp-solo' : '') + '">' + (hero ? '<div class="lp-col lp-heroa">' + hero + '</div>' : '') +
+      (prog ? '' : '<div class="lp-col lp-main">' + this._preferiti() + this._programma() + this._opzioni() + '</div>') +
       '<div class="lp-col lp-act">' + act + '</div></div></div></div>';
     const pos = this._posizioni();
     mgddPaint(this, LP_STYLES, html);
@@ -18689,7 +18691,8 @@ const LP_STYLES = '<style>' +
   // telefono: riepilogo, scelte, quando. Schermo largo: scelte a sinistra, riepilogo e quando a destra.
   '.lpq .lp-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;align-items:start;}' +
   '@container (min-width:860px){.lpq .lp-grid{grid-template-columns:minmax(0,7fr) minmax(0,5fr);grid-template-rows:auto 1fr;}' +
-  '.lpq .lp-main{grid-column:1;grid-row:1 / span 2;}.lpq .lp-heroa{grid-column:2;grid-row:1;}.lpq .lp-act{grid-column:2;grid-row:2;}.lpq .lp-nohero .lp-act{grid-row:1 / span 2;}}' +
+  '.lpq .lp-main{grid-column:1;grid-row:1 / span 2;}.lpq .lp-heroa{grid-column:2;grid-row:1;}.lpq .lp-act{grid-column:2;grid-row:2;}.lpq .lp-nohero .lp-act{grid-row:1 / span 2;}' +
+  '.lpq .lp-solo{grid-template-columns:minmax(0,1fr);max-width:560px;width:100%;margin:0 auto;}.lpq .lp-solo>.lp-col{grid-column:1;grid-row:auto;}}' +
   '.lpq .lp-col{display:flex;flex-direction:column;gap:10px;min-width:0;}' +
   '.lpq .lp-c{background:var(--lp-bg);border:1px solid var(--lp-div);border-radius:16px;padding:11px 12px;}' +
   '.lpq .lp-lbl{font-size:10.5px;font-weight:650;color:var(--lp-t2);text-transform:uppercase;letter-spacing:.05em;margin-bottom:8px;display:flex;justify-content:space-between;gap:8px;align-items:baseline;}' +
