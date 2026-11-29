@@ -13,7 +13,7 @@
  * casa-mgdd-laundry-program-card, casa-mgdd-laundry-tile-card,
  * casa-mgdd-purifier-tile-card, casa-mgdd-temperature-card.
  *
- * Version: 1.119.5
+ * Version: 1.119.6
  */
 
 // Inter, chiesto una volta sola per pagina.
@@ -18992,9 +18992,7 @@ class LaundryTileCard extends HTMLElement {
       window.dispatchEvent(ev);
       return;
     }
-    const tile = e.target.closest && e.target.closest('.lt');
-    if (!tile || !this.config.entity) return;
-    this.dispatchEvent(new CustomEvent('hass-more-info', { detail: { entityId: this.config.entity }, bubbles: true, composed: true }));
+    // il tocco sul resto della tile non fa niente: niente more-info (richiesta dell'utente, 29/11/2026)
   }
 
   // -> {c: colore (n b p g a r), ico, pill, l2, l3 (HTML gia' sicuro), bar 0..1, btn, spin}
@@ -19091,7 +19089,7 @@ class LaundryTileCard extends HTMLElement {
     const dark = !!(this._hass.themes && this._hass.themes.darkMode);
     if (x.riposo) {
       mgddPaint(this, LT_STYLES, '<div class="ltq' + (dark ? ' lt-dark' : '') + '">' +
-        '<div class="lt lt-z" role="button" tabindex="0" aria-label="' + mgddEsc(this.config.name) + ': ' + mgddEsc(x.pill) + '">' +
+        '<div class="lt lt-z" aria-label="' + mgddEsc(this.config.name) + ': ' + mgddEsc(x.pill) + '">' +
         '<div class="lt-zi">' + ldIco(x.ico) + '</div>' +
         '<div class="lt-txt"><div class="lt-zn">' + mgddEsc(this.config.name) + '</div><div class="lt-zs">' + mgddEsc(x.pill) + '</div></div>' +
         '</div></div>');
@@ -19099,7 +19097,7 @@ class LaundryTileCard extends HTMLElement {
     }
     const pct = x.bar != null ? Math.min(100, Math.max(2, x.bar * 100)).toFixed(1) : null;
     const html = '<div class="ltq' + (dark ? ' lt-dark' : '') + '">' +
-      '<div class="lt" role="button" tabindex="0" aria-label="' + mgddEsc(this.config.name) + ': ' + mgddEsc(x.pill) + '">' +
+      '<div class="lt" aria-label="' + mgddEsc(this.config.name) + ': ' + mgddEsc(x.pill) + '">' +
       '<div class="lt-row">' +
       '<div class="lt-ic lt-' + x.c + (x.spin ? ' lt-spin' : '') + '">' + ldIco(x.ico) + '</div>' +
       '<div class="lt-txt">' +
@@ -19124,8 +19122,7 @@ const LT_STYLES = '<style>' +
   '.ltq{container:lt/inline-size;}' +
   '.ltq *{box-sizing:border-box;}' +
   '.ltq .lt{background:var(--ha-card-background,var(--card-background-color,#fff));border:1px solid var(--ha-card-border-color,var(--divider-color,rgba(127,127,127,.2)));' +
-  'border-radius:var(--ha-card-border-radius,12px);box-shadow:var(--ha-card-box-shadow,none);padding:12px 12px 12px 14px;cursor:pointer;-webkit-tap-highlight-color:transparent;outline:none;}' +
-  '.ltq .lt:focus-visible{box-shadow:0 0 0 2px var(--lt-p);}' +
+  'border-radius:var(--ha-card-border-radius,12px);box-shadow:var(--ha-card-box-shadow,none);padding:12px 12px 12px 14px;cursor:default;-webkit-tap-highlight-color:transparent;outline:none;}' +
   '.ltq .lt-row{display:flex;align-items:center;gap:12px;}' +
   '.ltq .lt-ic{width:42px;height:42px;border-radius:12px;display:grid;place-items:center;flex:none;background:var(--lt-n);color:var(--lt-t2);--mdc-icon-size:24px;}' +
   '.ltq .lt-ic ha-icon{width:24px;height:24px;display:inline-flex;}' +
