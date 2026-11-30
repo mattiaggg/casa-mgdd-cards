@@ -13,7 +13,7 @@
  * casa-mgdd-laundry-program-card, casa-mgdd-laundry-tile-card,
  * casa-mgdd-purifier-tile-card, casa-mgdd-temperature-card.
  *
- * Version: 1.119.6
+ * Version: 1.120.1
  */
 
 // Inter, chiesto una volta sola per pagina.
@@ -10977,10 +10977,93 @@ class EnergySchemeCard extends HTMLElement {
     if (!config) throw new Error('Configurazione mancante');
     this.config = Object.assign(
       { title: 'Impianto', threshold: 5, battery_min_flow: 120, max_power: 3500,
-        soc_scale: false, animate: true, can_export: false },
+        soc_scale: false, animate: true, can_export: false, layout: 'home', daily: true },
       config
     );
     this._sig = null;
+  }
+
+  // v1.120: `layout: wide` allarga lo schema al riquadro (vista energy) e usa la
+  // luce "a scia": lunghezza e velocita' crescono coi watt e la luce avanza in
+  // continuo (requestAnimationFrame), quindi quando arriva un valore nuovo
+  // accelera o rallenta senza ripartire. `light: trail` la attiva anche nella home.
+  _isWide() { return this.config.layout === 'wide'; }
+  _isTrail() { return this._isWide() || this.config.light === 'trail'; }
+
+  connectedCallback() {
+    if (this.config && this._isTrail() && this._lp) this._trailStart();
+    if (this.config && this._isWide() && !this._ro && window.ResizeObserver) {
+      this._ro = new ResizeObserver(() => {
+        const w = this._measure();
+        if (Math.abs(w - (this._w || 0)) > 6) this._render();
+      });
+      this._ro.observe(this);
+    }
+  }
+
+  disconnectedCallback() {
+    this._trailStop();
+    if (this._ro) { this._ro.disconnect(); this._ro = null; }
+  }
+
+  // larghezza utile dello schema: la card meno il padding di .es-in
+  _measure() {
+    const r = this.getBoundingClientRect().width;
+    return r > 0 ? Math.round(r - 28) : (this._w || 640);
+  }
+
+  // intensita' 0..1 in scala logaritmica, piena a 3 kW: anche 30 W si vedono
+  static _k(w) { return w > 0 ? Math.min(1, Math.log10(1 + w / 10) / Math.log10(301)) : 0; }
+
+  _trailBind() {
+    const hs = this.querySelectorAll('.es-lh');
+    const ts = this.querySelectorAll('.es-lt');
+    this._lp = Array.prototype.map.call(hs, (h, i) => ({ h, t: ts[i], L: 0 }));
+    this._ls = this._ls || [];
+  }
+
+  _trailFrame(dt) {
+    if (!this._lp || !this._fl) return;
+    const c = this.config;
+    const still = c.animate === false || (c.animate !== 'always' && mgddReduce());
+    const s = this._s || 1;
+    this._lp.forEach((o, i) => {
+      const f = this._fl[i]; if (!f) return;
+      if (!o.L) { try { o.L = o.h.getTotalLength(); } catch (e) { o.L = 0; } if (!o.L) return; }
+      const kt = f.on ? EnergySchemeCard._k(f.w) : 0, at = f.on ? 1 : 0;
+      let st = this._ls[i];
+      if (!st) st = this._ls[i] = { k: kt, a: at, ph: (i * 0.37 % 1) * o.L };
+      // morbido sui cambi di valore e su accensione/spegnimento della traccia
+      st.k += (kt - st.k) * Math.min(1, dt * 3);
+      st.a += (at - st.a) * Math.min(1, dt * 4);
+      const L = o.L, lp = (22 + 58 * st.k) * s, tail = lp * 1.9, dur = 3.4 - 2.6 * st.k;
+      if (st.a > 0.01 && !still) st.ph = (st.ph + dt * (L + tail) / dur) % (L + tail);
+      const hp = still ? L / 2 + lp / 2 : st.ph; // posizione della testa lungo la traccia
+      o.h.setAttribute('stroke-dasharray', lp.toFixed(1) + ' ' + (L + tail + lp).toFixed(1));
+      o.h.setAttribute('stroke-dashoffset', (lp - hp).toFixed(1));
+      o.h.setAttribute('opacity', st.a.toFixed(3));
+      // la coda ha la stessa testa ma e' piu' lunga e tenue: la luce sfuma dietro
+      o.t.setAttribute('stroke-dasharray', tail.toFixed(1) + ' ' + (L + tail * 2).toFixed(1));
+      o.t.setAttribute('stroke-dashoffset', (tail - hp).toFixed(1));
+      o.t.setAttribute('opacity', (0.35 * st.a).toFixed(3));
+    });
+  }
+
+  _trailStart() {
+    if (this._raf || !this.isConnected) return;
+    let last = 0;
+    const loop = (ts) => {
+      this._raf = requestAnimationFrame(loop);
+      const dt = last ? Math.min(0.05, (ts - last) / 1000) : 0;
+      last = ts;
+      this._trailFrame(dt);
+    };
+    this._raf = requestAnimationFrame(loop);
+  }
+
+  _trailStop() {
+    if (this._raf) cancelAnimationFrame(this._raf);
+    this._raf = null;
   }
 
   static getStubConfig() {
@@ -11016,7 +11099,7 @@ class EnergySchemeCard extends HTMLElement {
       this._sig = sig;
       this._render();
     }
-    engMaybeStats(this);
+    if (c.daily !== false) engMaybeStats(this);
   }
 
   getCardSize() { return 6; }
@@ -11027,8 +11110,18 @@ class EnergySchemeCard extends HTMLElement {
 
   _render() {
     if (!this.config || !this._hass) return;
+    if (this._isWide()) this._w = this._measure();
     mgddPaint(this, this._styles(), this._html());
     this._wire();
+    // Il ritocco di mgddPaint toglie gli attributi messi dal ciclo della luce:
+    // si riapplicano subito, nello stesso task, cosi' non c'e' un fotogramma vuoto.
+    if (this._isTrail()) {
+      this._trailBind();
+      this._trailFrame(0);
+      this._trailStart();
+    } else {
+      this._trailStop();
+    }
   }
 
   // durata del giro della testa luminosa: piu' potenza, piu' veloce
@@ -11064,24 +11157,53 @@ class EnergySchemeCard extends HTMLElement {
     const solToHouse = (sun && hW !== null)
       ? Math.min(sW, Math.max(0, hW - (dis ? bW : 0) - (imp ? gW : 0))) : 0;
 
-    const SX = 66; const SY = 46;
-    const RX = 250; const RY = 46;
-    const BX = 66; const BY = 158;
-    const HX = 250; const HY = 158;
+    const wide = this._isWide();
+    const trail = this._isTrail();
+    // Geometria: la home ha le misure fisse 340x224. Il layout largo (v1.120)
+    // tiene la stessa topologia ma si allarga alla card: colonne al 30% e al
+    // 70%, corridoi laterali piu' larghi, nodi ingranditi fino a 1,25 volte.
+    let VW = 340; let VH = 224; let s = 1;
+    let SX = 66; let SY = 46; let RX = 250; let RY = 46;
+    let BX = 66; let BY = 158; let HX = 250; let HY = 158;
+    let xl = 12; let xr = 328; let yTop = 34; let ySun = 58; let xMid = 158; let yMid = 114;
+    if (wide) {
+      VW = Math.max(300, this._w || 640);
+      s = Math.min(1.25, Math.max(1, VW / 640));
+      VH = Math.round(236 * s);
+      SX = BX = Math.max(VW * 0.3, 66);
+      RX = HX = Math.min(VW * 0.7, VW - 90);
+      SY = RY = 50 * s; BY = HY = VH - 66 * s;
+      xl = Math.max(12 * s, SX - 120 * s); xr = Math.min(VW - 12 * s, RX + 120 * s);
+      yTop = SY - 12 * s; ySun = SY + 12 * s; xMid = VW / 2; yMid = (SY + BY) / 2 + 4 * s;
+    }
+    this._s = s;
+    const hn = 30 * s; // meta' nodo
 
     // Le tracce escono dai nodi ad altezze diverse e passano nei corridoi
     // liberi (margini laterali e canale centrale): cosi' nessuna passa sopra
     // il valore scritto sotto un nodo.
     const routes = [
-      { p: [[SX + 30, 34], [RX - 30, 34]], col: 'var(--sun)', on: sun && exp, w: -(gW || 0), d: 0 },
-      { p: [[SX - 30, SY], [12, SY], [12, BY], [SX - 30, BY]], col: 'var(--sun)', on: sun && chg, w: -(bW || 0), d: 0.3 },
-      { p: [[RX + 30, RY], [328, RY], [328, HY], [HX + 30, HY]], col: 'var(--grid)', on: imp, w: gW || 0, d: 0.15 },
-      { p: [[SX + 30, 58], [158, 58], [158, 114], [HX, 114], [HX, HY - 30]], col: 'var(--sun)', on: sun && solToHouse > TH, w: solToHouse, d: 0 },
-      { p: [[BX + 30, BY], [HX - 30, BY]], col: 'var(--bat)', on: dis, w: bW || 0, d: 0.55 },
+      { p: [[SX + hn, yTop], [RX - hn, yTop]], col: 'var(--sun)', on: sun && exp, w: -(gW || 0), d: 0 },
+      { p: [[SX - hn, SY], [xl, SY], [xl, BY], [SX - hn, BY]], col: 'var(--sun)', on: sun && chg, w: -(bW || 0), d: 0.3 },
+      { p: [[RX + hn, RY], [xr, RY], [xr, HY], [HX + hn, HY]], col: 'var(--grid)', on: imp, w: gW || 0, d: 0.15 },
+      { p: [[SX + hn, ySun], [xMid, ySun], [xMid, yMid], [HX, yMid], [HX, HY - hn]], col: 'var(--sun)', on: sun && solToHouse > TH, w: solToHouse, d: 0 },
+      { p: [[BX + hn, BY], [HX - hn, BY]], col: 'var(--bat)', on: dis, w: bW || 0, d: 0.55 },
     ];
+    this._fl = routes.map((r) => ({ on: !!r.on, w: Math.abs(r.w || 0) }));
     let lines = '';
     routes.forEach((r) => {
-      const d = engPoly(r.p, 11);
+      const d = engPoly(r.p.map((q) => [+q[0].toFixed(1), +q[1].toFixed(1)]), 11 * s);
+      if (trail) {
+        // binario sempre presente; coda e testa le muove _trailFrame
+        const sw = (3 * s).toFixed(2);
+        lines += '<path d="' + d + '" fill="none" stroke="' + r.col + '" stroke-width="' + sw +
+          '" stroke-linecap="round" opacity="' + (r.on ? '.26' : '.15') + '"/>' +
+          '<path class="es-lt" d="' + d + '" fill="none" stroke="currentColor" stroke-width="' + sw +
+          '" stroke-linecap="round" style="color:' + r.col + '" opacity="0"/>' +
+          '<path class="es-lh" d="' + d + '" fill="none" stroke="currentColor" stroke-width="' + sw +
+          '" stroke-linecap="round" style="color:' + r.col + '" opacity="0"/>';
+        return;
+      }
       if (!r.on) {
         lines += '<path d="' + d + '" fill="none" stroke="' + r.col +
           '" stroke-width="3" stroke-linecap="round" opacity=".15"/>';
@@ -11095,7 +11217,7 @@ class EnergySchemeCard extends HTMLElement {
     });
 
     const node = (x, y, icon, col, wash, val, lab, ent) => {
-      return '<g transform="translate(' + x + ',' + y + ')"' +
+      return '<g transform="translate(' + (+x.toFixed(1)) + ',' + (+y.toFixed(1)) + ')' + (s !== 1 ? ' scale(' + s.toFixed(3) + ')' : '') + '"' +
         (ent ? ' data-more="' + ent + '" class="es-n"' : '') + '>' +
         // il rettangolo del colore della card cancella la traccia sotto il nodo
         '<rect x="-30" y="-30" width="60" height="60" rx="19" fill="var(--card-background-color,#fff)"/>' +
@@ -11123,13 +11245,13 @@ class EnergySchemeCard extends HTMLElement {
         ' ' + bf.v + ' ' + bf.u + '</tspan>' : '');
 
     return (
-      '<ha-card class="es' + (dark ? ' es-dark' : '') +
+      '<ha-card class="es' + (dark ? ' es-dark' : '') + (wide ? ' es-wide' : '') +
       (c.animate === false ? ' es-still' : '') + (c.animate === 'always' ? ' es-force' : '') +
       '"><div class="es-in">' +
       '<div class="es-hd"><span class="es-t">' + c.title + '</span>' +
       '<span class="es-st' + (gs.bad ? ' es-alarm' : '') + '" style="color:' + gs.c + '">' +
       '<i></i>' + gs.t + '</span></div>' +
-      '<svg class="es-svg" viewBox="0 0 340 224" role="img" aria-label="Schema dell\'impianto">' +
+      '<svg class="es-svg" viewBox="0 0 ' + (+VW.toFixed(1)) + ' ' + VH + '" role="img" aria-label="Schema dell\'impianto">' +
       lines +
       node(SX, SY, 'sun', 'var(--sun)', 'var(--w-sun)', lbl(engFmt(sW)), 'Solare', c.solar_power) +
       node(RX, RY, 'grid', 'var(--grid)', 'var(--w-grid)', lbl(engFmt(gW)), 'Rete', c.grid_power) +
@@ -11137,13 +11259,15 @@ class EnergySchemeCard extends HTMLElement {
         batVal, 'Batteria', c.battery_soc || c.battery_power) +
       node(HX, HY, 'casa', 'var(--casa)', 'var(--w-casa)', lbl(engFmt(hW)), 'Casa', c.house_power) +
       '</svg>' +
-      engDailyHtml(engNum(h, c.solar_today), engNum(h, c.grid_import_today || c.grid_today),
+      // `daily: false` (v1.120): nella vista energy il riepilogo del giorno c'e'
+      // gia' nella card accanto
+      (c.daily === false ? '' : engDailyHtml(engNum(h, c.solar_today), engNum(h, c.grid_import_today || c.grid_today),
         engNum(h, c.grid_export_today),
         // La riga del consumo c'e' SEMPRE, anche senza `house_today`: nasconderla
         // faceva sparire una voce del riepilogo quando il browser aveva in cache
         // una configurazione Lovelace vecchia, e sembrava una funzione tolta.
         // Un trattino dice "manca un dato"; una riga assente non dice niente.
-        engNum(h, c.house_today), engDeltas(this)) +
+        engNum(h, c.house_today), engDeltas(this))) +
       '</div></ha-card>'
     );
   }
@@ -11200,7 +11324,9 @@ class EnergySchemeCard extends HTMLElement {
       // luce ha la stessa lunghezza su tracce di lunghezza diversa
       '@keyframes esrun{from{stroke-dashoffset:0}to{stroke-dashoffset:-100}}' +
       '.es .es-fl{animation-name:esrun;animation-timing-function:linear;animation-iteration-count:infinite;}' +
-      '.es.es-dark .es-fl{filter:drop-shadow(0 0 3px currentColor);}' +
+      '.es.es-dark .es-fl,.es.es-dark .es-lh,.es.es-dark .es-lt{filter:drop-shadow(0 0 3px currentColor);}' +
+      // layout largo: lo schema riempie la card invece di fermarsi a 340 px
+      '.es.es-wide .es-svg{max-width:none;}' +
       // chi ha chiesto meno movimento al sistema operativo non lo subisce qui:
       // la luce resta ferma a meta' traccia, che dice comunque il verso
       '@media (prefers-reduced-motion:reduce){.es .es-fl{animation-name:none;stroke-dashoffset:-50;}}' +
@@ -11216,7 +11342,7 @@ customElements.define('casa-mgdd-energy-scheme-card', EnergySchemeCard);
 window.customCards.push({
   type: 'casa-mgdd-energy-scheme-card',
   name: 'Casa MGDD Energia · schema',
-  description: 'Sole, rete, batteria e casa con le tracce che li uniscono e la luce che scorre su quelle attive. Config via YAML.',
+  description: 'Sole, rete, batteria e casa con le tracce che li uniscono e la luce che scorre su quelle attive. layout: wide per i riquadri larghi. Config via YAML.',
 });
 
 // ===== presence-card.js =====

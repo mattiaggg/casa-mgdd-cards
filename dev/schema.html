@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Banco schema impianto: home e layout wide</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;650;700;800&display=swap" rel="stylesheet">
+<style>
+body{margin:0;padding:20px;background:#111;color:#e6e6e6;font:13px Inter,system-ui,sans-serif;
+  --primary-text-color:#e1e1e1;--secondary-text-color:#9b9b9b;--card-background-color:#1c1c1c;--ha-card-background:#1c1c1c;--divider-color:rgba(225,225,225,.12)}
+body.light{background:#f3f4f5;color:#1c1c1e;--primary-text-color:#212121;--secondary-text-color:#727272;--card-background-color:#fff;--ha-card-background:#fff;--divider-color:rgba(0,0,0,.12)}
+ha-card{display:block;background:var(--ha-card-background);border-radius:12px;border:1px solid var(--divider-color)}
+.bar{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:18px}
+button{font:600 12px Inter,sans-serif;padding:6px 12px;border-radius:99px;border:1px solid #444;background:#222;color:#eee;cursor:pointer}
+h3{font-size:13px;margin:18px 0 8px;color:#9b9b9b}
+</style>
+</head>
+<body>
+<div class="bar">
+  <button data-m="ora">Ricarica dal sole (424 W)</button><button data-m="notte">Notte su batteria</button>
+  <button data-m="mezzo">Mezzogiorno, immette</button><button data-m="sera">Sera, batteria + rete</button>
+  <button data-m="cambia">Casa che oscilla</button><button id="th">Tema chiaro/scuro</button>
+</div>
+<h3>layout: wide, daily: false (vista energy, ~800 px)</h3><div id="c1" style="max-width:800px"></div>
+<h3>layout: wide a 380 px (telefono)</h3><div id="c2" style="width:380px"></div>
+<h3>home (invariata)</h3><div id="c3" style="width:440px"></div>
+<script>window.customCards = window.customCards || [];</script>
+<script src="../casa-mgdd-cards.js"></script>
+<script>
+const st = (s) => ({ state: String(s), attributes: { unit_of_measurement: 'W' }, last_changed: new Date().toISOString() });
+const M = {
+  ora: { sol: 424, load: 41, site: -6, batt: -377, soc: 6 },
+  notte: { sol: 0, load: 140, site: 3, batt: 137, soc: 44 },
+  mezzo: { sol: 4300, load: 640, site: -1160, batt: -2500, soc: 72 },
+  sera: { sol: 260, load: 2900, site: 1040, batt: 1600, soc: 58 },
+};
+let cur = M.ora, timer = null;
+function set(v) {
+  cur = v;
+  const S = {
+    'sensor.pw_solar': st(v.sol), 'sensor.pw_load': st(v.load), 'sensor.pw_site': st(v.site), 'sensor.pw_batt': st(v.batt),
+    'sensor.pw_soc': Object.assign(st(v.soc), { attributes: { unit_of_measurement: '%' } }), 'binary_sensor.pw_grid': st('on'),
+  };
+  const hass = { states: S, themes: { darkMode: !document.body.classList.contains('light') }, language: 'it', callService() {}, callWS() { return Promise.reject(); } };
+  cards.forEach((c) => { c.hass = hass; });
+}
+const E = { solar_power: 'sensor.pw_solar', house_power: 'sensor.pw_load', grid_power: 'sensor.pw_site', battery_power: 'sensor.pw_batt', battery_soc: 'sensor.pw_soc', grid_status: 'binary_sensor.pw_grid' };
+const mk = (id, cfg) => { const el = document.createElement('casa-mgdd-energy-scheme-card'); el.setConfig(Object.assign({ title: 'Impianto' }, E, cfg)); document.getElementById(id).appendChild(el); return el; };
+const cards = [mk('c1', { layout: 'wide', daily: false, battery_min_flow: 150 }), mk('c2', { layout: 'wide', daily: false }), mk('c3', {})];
+document.querySelectorAll('[data-m]').forEach((b) => b.onclick = () => {
+  clearInterval(timer);
+  if (b.dataset.m === 'cambia') {
+    // la casa cambia ogni 2,5 s come un sensore vero; la rete copre la differenza
+    const base = { ...cur };
+    timer = setInterval(() => { const f = 0.7 + Math.random() * 0.6, load = Math.round(base.load * f); set({ ...base, load, site: Math.round(base.site + load - base.load) }); }, 2500);
+  } else set(M[b.dataset.m]);
+});
+document.getElementById('th').onclick = () => { document.body.classList.toggle('light'); set(cur); };
+set(M.ora);
+</script>
+</body>
+</html>

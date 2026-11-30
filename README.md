@@ -22,7 +22,7 @@ Tutte si configurano in YAML; solo le due card temperatura hanno l'editor visual
 | Energia riassunto | `custom:energy-summary-card` | Solare/Casa/Rete/Batteria in una riga, con verso e SOC. |
 | Energia (Home) | `custom:casa-mgdd-energy-live-card` | Consumo di oggi, profilo orario per provenienza, stato live. |
 | Energia · anello | `custom:casa-mgdd-energy-ring-card` | Autosufficienza di oggi al centro di una corona, valori live e riepilogo. |
-| Energia · schema | `custom:casa-mgdd-energy-scheme-card` | Sole, rete, batteria e casa con le tracce attive illuminate. |
+| Energia · schema | `custom:casa-mgdd-energy-scheme-card` | Sole, rete, batteria e casa con le tracce attive illuminate. `layout: wide` lo allarga al riquadro con la luce che cresce coi watt (`light: trail` la usa anche a 340 px), `daily: false` toglie il riepilogo del giorno. Banco `dev/schema.html`. |
 | Porte e finestre | `custom:casa-mgdd-doors-card` | Quadro aperture con orari dal recorder, ingresso, tapparelle, acqua, presenze, aria. |
 | Aperture (compatta) | `custom:casa-mgdd-openings-card` | Riga riassuntiva di porte, finestre e serrature con dettaglio espandibile. |
 | Sensori (compatta) | `custom:casa-mgdd-sensors-card` | Perdite acqua (`mode: water`) o movimento (`mode: motion`). |
