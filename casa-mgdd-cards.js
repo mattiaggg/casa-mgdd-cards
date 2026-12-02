@@ -13,7 +13,7 @@
  * casa-mgdd-laundry-program-card, casa-mgdd-laundry-tile-card,
  * casa-mgdd-purifier-tile-card, casa-mgdd-temperature-card.
  *
- * Version: 1.120.1
+ * Version: 1.121.1
  */
 
 // Inter, chiesto una volta sola per pagina.
@@ -17702,6 +17702,93 @@ const LP_STATI = {
 };
 const LP_FASI = { Prewash: 'prelavaggio', Wash: 'lavaggio', Rinse: 'risciacquo', Spin: 'centrifuga', Drain: 'scarico', Anticrease: 'antipiega', Steam: 'vapore' };
 
+// ---------- "Chiedi all'IA" (1.121.0) ----------
+// A cosa serve ogni programma (dal manuale AEG, in breve): va nel catalogo che legge Gemini.
+const LP_GUIDA = {
+  'Express Pr Mywash49Min': 'carico misto di cotone e sintetici poco o normalmente sporco, pronto in 49 minuti',
+  'Cotton Pr Cottons': 'cotone e lino bianchi o colorati resistenti, sporco normale o forte',
+  'Cotton Pr Eco40-60': 'cotone normalmente sporco lavabile a 40 o 60 gradi, consuma meno energia ma dura di piu\'',
+  'Synthetic Pr Synthetics': 'sintetici e misti (poliestere, poliammide, misto cotone)',
+  'Delicate Pr Delicates': 'capi delicati: acrilico, viscosa, poliestere delicato, tende',
+  'Wool Pr Wool': 'lana lavabile in lavatrice e capi da lavare a mano',
+  'Sport Jackets Pr Down Jacket': 'giacche e capi imbottiti di piuma',
+  'Quick 20 Min Pr 20Min3Kg': 'carico piccolo (max 3 kg) appena indossato da rinfrescare, cotone o sintetici',
+  'Steam Refresh Pr Steam': 'rinfrescare capi ASCIUTTI col vapore (odori, pieghe), non lava',
+  'Spin Pr Drain Spin': 'solo scarico e centrifuga, non lava',
+  'Sport Jackets Pr Outdoor': 'capi tecnici impermeabili e traspiranti (giacche outdoor, membrane), senza ammorbidente',
+  'Cotton Pr Colourpro': 'capi colorati in cotone, protegge i colori, max 30 gradi',
+  'Synthetic Pr Bedlinenxl': 'lenzuola e biancheria da letto voluminose in sintetico o misto',
+  'Denim Pr Denim': 'jeans e capi in denim o scuri, da lavare al rovescio',
+  'Synthetic Pr Sport': 'abbigliamento sportivo tecnico in sintetico',
+  'Blanket Pr Duvet': 'un piumone o una coperta per volta, sintetico o piuma',
+  'Mini Pr Silk': 'seta e lingerie delicata, carico piccolo',
+  'Synthetic Pr Microfibre': 'capi e panni in microfibra, senza ammorbidente',
+  'Cotton Pr Towels': 'asciugamani, accappatoi e capi in spugna di cotone',
+  'Synthetic Pr Fleece': 'capi in pile',
+  'Cotton Pr Workingclothes': 'indumenti da lavoro molto sporchi, prelavaggio sempre attivo',
+  'Sanitise60 Pr Antiallergy': 'igienizza a 60 gradi: per chi soffre di allergie, capi dei bambini, biancheria',
+  'Drum Clean Pr Machineclean': 'pulizia del cestello, a lavatrice VUOTA',
+  'Softener Pr Rinse': 'solo risciacquo con ammorbidente, non lava',
+};
+const LP_AI_ESEMPI = [
+  ['Asciugamani', 'Asciugamani, colori misti, deve finire per le 17'],
+  ['Lenzuola', 'Lenzuola bianche di cotone, appena possibile'],
+  ['Jeans', 'Jeans scuri, finire entro stasera alle 20'],
+  ['Sport', 'Magliette e tute sportive sintetiche, partire alle 14'],
+];
+
+// Catalogo per script.lavatrice_consiglio_ia: un programma per riga con a cosa serve, valori
+// ammessi (da LP_PROGS) e durata misurata (sensor.lavatrici_durate_aeg). La card resta l'unica
+// fonte dei vincoli: lo script non li ripete.
+function lpCatalogo(hass) {
+  const nomi = { R: 'risciacqui (0-3)', TM: 'risparmio', AC: 'antipiega', ACst: 'antipiega vapore (da 40)', PW: 'prelavaggio', SM: 'smacchiatore (da 40)', N: 'notte', RH: 'stop_acqua' };
+  return LP_PROGS.map((p) => {
+    const s = lpSanitize(Object.assign(lpDefault(), { p: p.o, t: p.Td != null ? p.Td : 40, sp: p.Sd, r: 0, tm: 'Normal' }));
+    const st = lpStimaVicina(s, hass);
+    const r = [p.o + ' = ' + p.n + ': ' + (LP_GUIDA[p.o] || '')];
+    r.push(p.ST ? 'temperatura fissa 40, vapore' : p.T.length ? 'temperatura ' + p.T.join('/') + (p.T.includes(0) ? ' (0 = fredda)' : '') : 'senza acqua calda');
+    r.push(p.S.length ? 'centrifuga ' + p.S.join('/') : 'senza centrifuga');
+    const f = p.f.split(' ').filter(Boolean).map((k) => nomi[k]);
+    if (p.PWfix) f.push('prelavaggio sempre attivo');
+    r.push(f.length ? 'opzioni: ' + f.join(', ') : 'nessuna opzione');
+    r.push(st ? 'dura circa ' + lpDur(st.min) + (p.T.length && !p.ST ? ' a ' + lpTL(s.t) : '') : 'durata non ancora misurata');
+    return '- ' + r.join(' | ');
+  }).join('\n');
+}
+
+// Risposta di Gemini -> scelte della card. Quello che il programma non permette lo
+// corregge lpSanitize; `corretto` dice cosa e' cambiato, per mostrarlo.
+function lpDaIA(d, alt) {
+  const k = (n) => d[(alt ? 'alt_' : '') + n];
+  const num = (v, def) => (v == null || v === '' || isNaN(Number(v)) ? def : Math.round(Number(v)));
+  const s = Object.assign(lpDefault(), {
+    p: k('programma'), t: num(k('temperatura'), 40), sp: num(k('centrifuga'), 1000), r: num(k('risciacqui'), 0),
+    tm: k('risparmio') || 'Normal',
+    ac: alt ? 'no' : d.antipiega || 'no',
+    pw: !alt && !!d.prelavaggio, sm: !alt && !!d.smacchiatore, n: !alt && !!d.notte, rh: !alt && !!d.stop_acqua,
+    w: ['fine', 'avvio'].includes(d.quando) && /^\d{1,2}:\d\d$/.test(String(d.ora || '').trim()) ? d.quando : 'subito',
+    h: String(d.ora || '').trim().padStart(5, '0'),
+  });
+  if (!lpProg(s.p)) return null;
+  const prima = Object.assign({}, s);
+  lpSanitize(s);
+  const p = lpProg(s.p);
+  const corretto = [];
+  if (p.T.length && !p.ST && prima.t !== s.t) corretto.push('temperatura ' + lpTL(s.t));
+  if (p.S.length && prima.sp !== s.sp) corretto.push('centrifuga ' + s.sp);
+  if (prima.r !== s.r) corretto.push('risciacqui ' + s.r);
+  ['ac', 'tm', 'pw', 'sm', 'n', 'rh'].forEach((x) => { if (prima[x] !== s[x] && prima[x] && prima[x] !== 'no' && prima[x] !== 'Normal') corretto.push('tolta un’opzione non permessa'); });
+  return { s, corretto: corretto.filter((x, i, a) => a.indexOf(x) === i) };
+}
+
+// Motivi e avvisi arrivano "uno per riga"; se Gemini li scrive di seguito si dividono per frase.
+function lpRighe(t) {
+  t = String(t || '').trim();
+  if (!t) return [];
+  const r = t.split(/\n+/).map((x) => x.replace(/^[-•*\s]+/, '').trim()).filter(Boolean);
+  return r.length > 1 ? r : t.split(/(?<=\.)\s+(?=[A-ZÀ-Ý])/).map((x) => x.trim()).filter(Boolean);
+}
+
 function lpProg(o) {
   return LP_PROGS.find((p) => p.o === o) || null;
 }
@@ -17994,6 +18081,13 @@ class LaundryProgramCard extends HTMLElement {
       this.addEventListener('pointermove', (e) => this._slMove(e));
       this.addEventListener('pointerup', (e) => this._slUp(e, false));
       this.addEventListener('pointercancel', (e) => this._slUp(e, true));
+      this.addEventListener('input', (e) => { if (e.target && e.target.id === 'lp-ai-ta') this._aiTesto = e.target.value; });
+      this.addEventListener('keydown', (e) => {
+        if (!this._ai) return;
+        if (e.key === 'Escape') this._aiChiudi();
+        // Invio = chiedi (a capo con Maiusc+Invio)
+        else if (e.key === 'Enter' && !e.shiftKey && e.target && e.target.id === 'lp-ai-ta') { e.preventDefault(); this._aiChiedi(); }
+      });
     }
   }
 
@@ -18025,6 +18119,8 @@ class LaundryProgramCard extends HTMLElement {
   disconnectedCallback() {
     clearInterval(this._tick);
     this._tick = null;
+    // uscendo dalla vista il pannello dell'IA si chiude (il testo scritto resta)
+    if (this._ai) { this._ai = null; this._aiN = (this._aiN || 0) + 1; if (this._aiEl) this._aiEl.remove(); this._aiEl = null; }
   }
 
   set hass(hass) {
@@ -18184,10 +18280,15 @@ class LaundryProgramCard extends HTMLElement {
   }
 
   _click(e) {
-    const t = e.target && e.target.closest ? e.target.closest('[data-fav],[data-set],[data-ac],[data-sw],[data-when],[data-act],[data-stp],[data-slot]') : null;
+    const t = e.target && e.target.closest ? e.target.closest('[data-ai],[data-fav],[data-set],[data-ac],[data-sw],[data-when],[data-act],[data-stp],[data-slot]') : null;
     if (!t || !this.contains(t) || !this._s) return;
     if (t.disabled) return;
     const d = t.dataset;
+    if (d.ai) {
+      e.preventDefault();
+      this._aiClick(d);
+      return;
+    }
     if (d.act === 'extra') {
       e.preventDefault();
       this._extra = !this._extra;
@@ -18293,7 +18394,9 @@ class LaundryProgramCard extends HTMLElement {
     const act = (prog ? this._programmata(m, now) : corso ? '<div class="lp-c"><div class="lp-lbl">Impostato sulla lavatrice</div>' + this._impostazioniMacchina() + '</div>' :
       this._quando(m, now)) + this._messaggio();
     const html = '<div class="lpq' + (dark ? ' lp-dark' : '') + '"><div class="lp">' +
-      '<div class="lp-bar"><button class="lp-back" data-act="back" aria-label="Indietro">' + ldIco('chevron-left') + '</button><h1>Programma lavaggio</h1></div>' +
+      '<div class="lp-bar"><button class="lp-back" data-act="back" aria-label="Indietro">' + ldIco('chevron-left') + '</button><h1>Programma lavaggio</h1>' +
+      // "Chiedi all'IA" (1.121.0): solo quando c'e' da scegliere; apre il pannello dal basso
+      (m.conn && !solo ? '<button class="lp-aib" data-ai="apri" aria-haspopup="dialog">' + ldIco('creation') + '<span class="lp-aibl">Chiedi all’IA</span><span class="lp-aibs">IA</span></button>' : '') + '</div>' +
       this._avviso(m) + this._pillole(m) +
       // Scollegata: solo l'avviso e la pillola, non c'e' niente da scegliere o leggere (richiesta
       // dell'utente, 29/11/2026). Le scelte salvate restano in input_text e tornano col collegamento.
@@ -18307,6 +18410,8 @@ class LaundryProgramCard extends HTMLElement {
     mgddPaint(this, LP_STYLES, html);
     this._rimetti(pos);
     this._dopo();
+    // la proposta dell'IA segue lo stato (orari, controllo remoto); la richiesta no, per non disturbare chi scrive
+    if (this._ai && this._ai.fase === 'proposta') this._aiRender();
     // mgddPaint rimanda il ridisegno mentre qualcosa scorre (anche la fila degli orari):
     // allora le animazioni e la posizione della fila si riprendono quando ha finito
     if (this._mgddTimer) this._dopoPoi();
@@ -18439,7 +18544,7 @@ class LaundryProgramCard extends HTMLElement {
     if (sl.classList.contains('lp-sl-off') || this._busy) return;
     e.preventDefault();
     try { k.setPointerCapture(e.pointerId); } catch (err) { /* niente */ }
-    this._drag = { k, f: sl.querySelector('.lp-slf'), x0: e.clientX, x: 0, max: sl.clientWidth - k.offsetWidth - 8 };
+    this._drag = { k, f: sl.querySelector('.lp-slf'), x0: e.clientX, x: 0, max: sl.clientWidth - k.offsetWidth - 8, ai: k.dataset.knob === 'ai' };
   }
 
   _slMove(e) {
@@ -18491,7 +18596,8 @@ class LaundryProgramCard extends HTMLElement {
     }
     if (!annullato && d.x >= d.max * 0.85) {
       this._toccato = true;
-      this._invia();
+      if (d.ai) this._aiConferma();
+      else this._invia();
     } else if (d.x > 0) {
       const anim = typeof d.k.animate === 'function';
       const back = 'cubic-bezier(.34,1.56,.64,1)';
@@ -18750,21 +18856,260 @@ class LaundryProgramCard extends HTMLElement {
       '<button data-slot="' + Math.min(40, sel + 1) + '"' + (sel >= 40 ? ' disabled' : '') + '>' + ldIco('plus') + '30 min</button></div>';
     // "Finisci alle" (scelta salvata da una versione precedente) e casi limite: si spiega
     const nota = s.w === 'fine' || (pt.k != null && /tempo|massimo/.test(pt.nota)) ? '<div class="lp-note">' + pt.nota + '</div>' : '';
+    return '<div class="lp-c"><div class="lp-lbl">Quando<small>trascina il lavaggio</small></div>' + giornata + nota + '</div>' + this._slider(m, pt, s, '1');
+  }
+
+  // "Scorri per programmare": scritta e blocco secondo lo stato della lavatrice. knob = '1'
+  // per la pagina, 'ai' per il pannello dell'IA.
+  _slider(m, pt, s, knob) {
     let lab;
     let dis = true;
     const inv = lpInvioStato();
     if (this._busy === 'invio' || (inv && inv.stato === 'invio')) lab = 'Invio in corso…';
     else if (!m.conn) lab = 'Lavatrice non raggiungibile';
     else if (m.stato === 'Running' || m.stato === 'Paused') lab = 'Sta già lavando';
+    else if (m.stato === 'Delayed Start') lab = 'C’è già un lavaggio programmato';
     else if (m.rc === 'Temporary Locked') lab = 'Lavatrice occupata, un attimo…';
     else if (m.rc !== 'Enabled') lab = 'Attiva prima il controllo remoto';
     else if (!m.pronta) lab = 'Lavatrice non pronta (' + mgddEsc(LP_STATI[m.stato] || m.stato) + ')';
     else if (pt.k == null) lab = 'Aspetto la durata…';
     else { dis = false; lab = s.w === 'subito' || !pt.k ? 'Scorri per avviare' : 'Scorri per programmare'; }
     const busy = this._busy === 'invio';
-    return '<div class="lp-c"><div class="lp-lbl">Quando<small>trascina il lavaggio</small></div>' + giornata + nota + '</div>' +
-      '<div class="lp-sl' + (dis && !busy ? ' lp-sl-off' : '') + (busy ? ' lp-sl-busy' : '') + '"><span class="lp-slf"></span><div class="lp-slt"><span>' + lab + '</span></div>' +
-      '<div class="lp-knob" data-knob="1" role="button" aria-label="' + lab + '">' + ldIco(busy ? 'timer-sand' : dis ? 'lock-outline' : 'chevron-double-right') + '</div></div>';
+    return '<div class="lp-sl' + (dis && !busy ? ' lp-sl-off' : '') + (busy ? ' lp-sl-busy' : '') + '"><span class="lp-slf"></span><div class="lp-slt"><span>' + lab + '</span></div>' +
+      '<div class="lp-knob" data-knob="' + knob + '" role="button" aria-label="' + lab + '">' + ldIco(busy ? 'timer-sand' : dis ? 'lock-outline' : 'chevron-double-right') + '</div></div>';
+  }
+
+  // ---------- "Chiedi all'IA" ----------
+  // Pannello che sale dal basso, fuori dal corpo disegnato da mgddPaint (cosi' gli
+  // aggiornamenti della pagina non toccano il testo che si sta scrivendo). Fasi:
+  // chiedi -> attesa -> proposta (oppure errore, che torna a chiedi col messaggio).
+
+  _aiClick(d) {
+    const a = d.ai;
+    if (a === 'apri') this._aiApri();
+    else if (a === 'chiudi') this._aiChiudi();
+    else if (a === 'chiedi') this._aiChiedi();
+    else if (a === 'chip') {
+      this._aiTesto = d.t;
+      const ta = this.querySelector('#lp-ai-ta');
+      if (ta) ta.value = d.t;
+    } else if (a === 'alt') {
+      this._ai.sel = this._ai.sel ? 0 : 1;
+      this._aiRender();
+      const sh = this.querySelector('.lp-sheet');
+      if (sh) sh.scrollTop = 0;
+    } else if (a === 'ancora') {
+      this._ai = { fase: 'chiedi' };
+      this._aiRender();
+      this._aiFocus();
+    } else if (a === 'modifica') this._aiModifica();
+  }
+
+  _aiApri() {
+    if (this._ai) return;
+    this._ai = { fase: 'chiedi', nuovo: true };
+    this._aiRender();
+    this._aiFocus();
+  }
+
+  _aiFocus() {
+    const ta = this.querySelector('#lp-ai-ta');
+    if (ta) { try { ta.focus({ preventScroll: true }); ta.setSelectionRange(ta.value.length, ta.value.length); } catch (e) { /* niente */ } }
+  }
+
+  _aiChiudi(subito) {
+    if (!this._ai) return;
+    this._ai = null;
+    this._aiN = (this._aiN || 0) + 1; // una risposta che arriva dopo la chiusura non riapre niente
+    const el = this._aiEl;
+    this._aiEl = null;
+    if (!el) return;
+    const sh = el.querySelector('.lp-sheet');
+    const sc = el.querySelector('.lp-aiscrim');
+    if (!subito && this._anim() && sh && sh.animate) {
+      sh.animate([{ transform: 'none' }, { transform: 'translateY(105%)' }], { duration: 260, easing: 'cubic-bezier(.4,0,1,1)', fill: 'forwards' });
+      if (sc) sc.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 260, fill: 'forwards' });
+      setTimeout(() => el.remove(), 270);
+    } else el.remove();
+  }
+
+  _anim() {
+    return typeof this.animate === 'function' && !(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  }
+
+  async _aiChiedi() {
+    if (!this._ai || this._ai.fase === 'attesa' || !this._hass) return;
+    const testo = String(this._aiTesto || '').trim();
+    if (testo.length < 3) {
+      this._ai = { fase: 'chiedi', msg: 'Scrivi cosa devi lavare ed eventualmente per quando.' };
+      this._aiRender();
+      return;
+    }
+    const n = (this._aiN = (this._aiN || 0) + 1);
+    this._ai = { fase: 'attesa', testo };
+    this._aiRender();
+    let esito;
+    try {
+      const r = await this._hass.callService('script', 'lavatrice_consiglio_ia', { richiesta: testo, catalogo: lpCatalogo(this._hass) }, undefined, false, true);
+      esito = (r && r.response) || null;
+    } catch (err) {
+      esito = { ok: false, messaggio: (err && err.message) || 'Richiesta non riuscita.' };
+    }
+    if (n !== this._aiN || !this._ai) return;
+    const d = esito && esito.ok ? esito.proposta : null;
+    if (!d) {
+      this._ai = { fase: 'chiedi', msg: (esito && esito.messaggio) || 'L’IA non ha risposto. Riprova tra poco.' };
+    } else if (d.capito === false) {
+      this._ai = { fase: 'chiedi', msg: d.domanda || 'Non ho capito cosa lavare: descrivi i capi (tessuto, colori) e per quando.' };
+    } else {
+      const a = lpDaIA(d, false);
+      const b = d.alt_programma && d.alt_programma !== 'nessuno' ? lpDaIA(d, true) : null;
+      if (!a) this._ai = { fase: 'chiedi', msg: 'L’IA ha proposto un programma che non conosco. Riprova.' };
+      else {
+        if (b) { b.s.w = a.s.w; b.s.h = a.s.h; }
+        this._ai = { fase: 'proposta', testo, d, opz: b ? [a, b] : [a], sel: 0 };
+      }
+    }
+    this._aiRender();
+  }
+
+  // Scelte, durata e partenza della proposta selezionata (o di quella indicata).
+  _aiCalc(o) {
+    const now = this._now();
+    const st = lpStimaVicina(o.s, this._hass);
+    const dur = st ? st.min : null;
+    const pt = lpPartenza(o.s, dur, now);
+    const start = pt.start;
+    const fine = start && dur != null ? new Date(start.getTime() + dur * 60000) : null;
+    let entro = null;
+    if (o.s.w === 'fine') {
+      const t = new Date(now.getFullYear(), now.getMonth(), now.getDate(), Number(o.s.h.slice(0, 2)), Number(o.s.h.slice(3, 5)));
+      if (t <= now) t.setDate(t.getDate() + 1);
+      entro = fine ? fine <= t : null;
+    }
+    return { now, dur, esatta: st ? st.esatta : false, pt, fine, entro };
+  }
+
+  _aiConferma() {
+    const ai = this._ai;
+    if (!ai || ai.fase !== 'proposta') return;
+    const o = ai.opz[ai.sel];
+    this._s = lpSanitize(Object.assign({}, o.s));
+    this._aiChiudi(true);
+    this._render();
+    this._invia();
+  }
+
+  // La proposta passa nella pagina, dove si puo' cambiare tutto a mano.
+  _aiModifica() {
+    const ai = this._ai;
+    if (!ai || ai.fase !== 'proposta') return;
+    const o = ai.opz[ai.sel];
+    this._aiChiudi();
+    this._modifica((s) => { Object.assign(s, o.s); });
+  }
+
+  _aiRender() {
+    if (!this._ai || !this._hass || this._drag) return;
+    const dark = !!(this._hass.themes && this._hass.themes.darkMode);
+    let el = this._aiEl;
+    const nuovo = !el || el.parentNode !== this;
+    if (nuovo) {
+      el = document.createElement('div');
+      this.appendChild(el);
+      this._aiEl = el;
+    }
+    el.className = 'lpq lp-aiw' + (dark ? ' lp-dark' : '');
+    const ai = this._ai;
+    const icoSp = '<span class="lp-shi">' + ldIco('creation') + '</span>';
+    const x = '<button class="lp-x" data-ai="chiudi" aria-label="Chiudi">' + ldIco('close') + '</button>';
+    let body;
+    if (ai.fase === 'proposta') body = this._aiProposta();
+    else {
+      const att = ai.fase === 'attesa';
+      const passo = (cls, t) => '<div class="lp-step ' + cls + '"><span class="lp-dot">' + (cls === 'lp-ok' ? ldIco('check') : '') + '</span>' + t + '</div>';
+      body = '<div class="lp-shh">' + icoSp + '<div><b>Chiedi all’IA</b><span>Cosa lavi e per quando deve finire</span></div>' + x + '</div>' +
+        '<textarea id="lp-ai-ta" class="lp-ta" rows="3" placeholder="Es. asciugamani, colori misti, deve finire per le 17" aria-label="Cosa devi lavare"' + (att ? ' readonly' : '') + '>' + mgddEsc(this._aiTesto || '') + '</textarea>' +
+        (att ? '' : '<div class="lp-chips">' + LP_AI_ESEMPI.map((c) => '<button class="lp-chip" data-ai="chip" data-t="' + mgddEsc(c[1]) + '">' + mgddEsc(c[0]) + '</button>').join('') + '</div>') +
+        (ai.msg ? '<div class="lp-aimsg">' + ldIco('alert-circle-outline') + '<span>' + mgddEsc(ai.msg) + '</span></div>' : '') +
+        '<button class="lp-go" data-ai="chiedi"' + (att ? ' disabled' : '') + '>' + ldIco('creation') + '<span>' + (att ? 'Sto pensando…' : 'Proponi programma') + '</span></button>' +
+        (att ? '<div class="lp-think">' + passo('lp-ok', 'Letti i ' + LP_PROGS.length + ' programmi e le durate misurate') + passo('lp-run', 'Gemini sceglie programma e opzioni…') + passo('', 'Controllo i vincoli e calcolo l’orario') + '</div>' : '') +
+        '<div class="lp-note">Non manda niente alla lavatrice: prima vedi la proposta.</div>';
+    }
+    const html = '<div class="lp-aiscrim" data-ai="chiudi"></div><div class="lp-sheet" role="dialog" aria-modal="true" aria-label="Chiedi all’IA"><div class="lp-grab"></div>' + body + '</div>';
+    const fase = ai.fase + ':' + (ai.sel || 0);
+    if (nuovo || el._fase !== fase) {
+      // cambio di fase: si riscrive; il testo scritto e' in this._aiTesto
+      el.innerHTML = html;
+      el._fase = fase;
+      el._html = html;
+    } else if (el._html !== html) {
+      // stessa fase (orari che avanzano): si ritoccano solo i testi
+      if (!mgddTryPatch(el, html)) el.innerHTML = html;
+      el._html = html;
+    }
+    if (nuovo && ai.nuovo && this._anim()) {
+      ai.nuovo = false;
+      const sh = el.querySelector('.lp-sheet');
+      const sc = el.querySelector('.lp-aiscrim');
+      if (sh) sh.animate([{ transform: 'translateY(100%)' }, { transform: 'none' }], { duration: 380, easing: 'cubic-bezier(.2,.8,.2,1)' });
+      if (sc) sc.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 300 });
+    }
+  }
+
+  _aiProposta() {
+    const ai = this._ai;
+    const m = lpStato(this._hass);
+    const o = ai.opz[ai.sel];
+    const s = o.s;
+    const p = lpProg(s.p);
+    const c = this._aiCalc(o);
+    const d = ai.d;
+    const x = '<button class="lp-x" data-ai="chiudi" aria-label="Chiudi">' + ldIco('close') + '</button>';
+    const cella = (k, v) => '<div><span>' + k + '</span><b>' + v + '</b></div>';
+    const celle = [];
+    if (p.ST) celle.push(cella('Vapore', mgddEsc(s.st)));
+    else if (p.T.length) celle.push(cella('Temp.', lpTL(s.t)));
+    if (p.S.length) celle.push(cella('Giri', s.n || s.rh ? 'no' : String(s.sp)));
+    if (p.F.has('R')) celle.push(cella('Risc.', s.r ? '+' + s.r : 'No'));
+    if (p.F.has('TM')) celle.push(cella('Tempo', LP_TM[s.tm] || s.tm));
+    else if (p.F.has('AC')) celle.push(cella('Antip.', s.ac === 'no' ? 'No' : s.ac === 'vapore' ? 'Vapore' : 'Sì'));
+    const anche = [];
+    if (s.ac !== 'no' && p.F.has('TM')) anche.push(s.ac === 'vapore' ? 'antipiega con vapore' : 'antipiega');
+    if (s.pw) anche.push('prelavaggio');
+    if (s.sm) anche.push('smacchiatore');
+    if (s.n) anche.push('ciclo notte');
+    if (s.rh) anche.push('stop con acqua');
+    if (p.PWfix) anche.push('prelavaggio (sempre attivo)');
+    const durTxt = c.dur != null ? (c.esatta ? '' : '≈') + lpDur(c.dur) : '—';
+    const parte = c.pt.k == null ? '—' : c.pt.k ? lpHM(c.pt.start) : 'subito';
+    let quando = '<div class="lp-big2"><div><span>Parte<em>' + (c.pt.k ? lpEtGiorno(c.pt.start, c.now) : '') + '</em></span><b>' + parte + '</b></div>' +
+      '<div><span>Finisce<em>' + lpEtGiorno(c.fine, c.now) + '</em></span><b' + (c.entro === false ? ' class="lp-ko"' : '') + '>' + (c.fine ? lpHM(c.fine) : '—') + '</b></div>' +
+      '<div><span>Dura</span><b>' + durTxt + '</b></div></div>';
+    if (s.w !== 'subito' || c.pt.k == null) quando += '<div class="lp-note">' + mgddEsc(c.dur == null ? 'Durata di questo programma mai letta dalla lavatrice: usa "Modifica nella pagina" e chiedila esatta.' : c.pt.nota) + '</div>';
+    const motivi = ai.sel ? lpRighe(d.alt_nota) : lpRighe(d.perche);
+    const avvisi = ai.sel ? [] : lpRighe(d.avvisi);
+    // l'altra proposta, da toccare per scambiarle
+    let altro = '';
+    if (ai.opz.length > 1) {
+      const oa = ai.opz[ai.sel ? 0 : 1];
+      const ca = this._aiCalc(oa);
+      altro = '<div class="lp-c lp-alt"><div class="lp-lbl">' + (ai.sel ? 'Prima proposta' : 'Alternativa') + '</div>' +
+        '<button class="lp-altc" data-ai="alt"><span class="lp-altt"><b>' + mgddEsc(lpRiassunto(oa.s) + (oa.s.tm !== 'Normal' && lpProg(oa.s.p).F.has('TM') ? ' · ' + LP_TM[oa.s.tm] : '')) + '</b><span>' + mgddEsc(ai.sel ? 'quella scelta per prima' : d.alt_nota || '') + '</span></span>' +
+        '<span class="lp-alte"><b' + (ca.entro === false ? ' class="lp-ko"' : ca.entro ? ' class="lp-okc"' : '') + '>' + (ca.fine ? lpHM(ca.fine) : '—') + '</b><span>finisce</span></span></button></div>';
+    }
+    return '<div class="lp-shh"><span class="lp-shi">' + ldIco('creation') + '</span><div><b>Proposta</b><span>da Gemini, controllata dalla card</span></div>' + x + '</div>' +
+      '<div class="lp-req">' + mgddEsc(ai.testo) + '</div>' +
+      '<div class="lp-c"><div class="lp-ptop"><span class="lp-pic">' + ldIco(p.ic || 'washing-machine') + '</span><div><b>' + mgddEsc(p.n) + '</b><span>' + (c.dur != null ? (c.esatta ? 'durata misurata ' : 'durata stimata ') + lpDur(c.dur) : 'durata non ancora misurata') + '</span></div></div>' +
+      '<div class="lp-spec">' + celle.join('') + '</div>' +
+      (anche.length ? '<div class="lp-note">Anche: ' + anche.join(', ') + '.</div>' : '') +
+      (o.corretto.length ? '<div class="lp-note lp-warn">Corretto dalla card: ' + mgddEsc(o.corretto.join(', ')) + '.</div>' : '') +
+      (motivi.length ? '<div class="lp-why">' + (ai.sel ? 'Perché questa:' : 'Perché:') + '<ul>' + motivi.map((r) => '<li>' + mgddEsc(r) + '</li>').join('') + '</ul></div>' : '') +
+      avvisi.map((r) => '<div class="lp-aimsg lp-aiwarn">' + ldIco('alert-outline') + '<span>' + mgddEsc(r) + '</span></div>').join('') + '</div>' +
+      '<div class="lp-c"><div class="lp-lbl">Quando' + (s.w === 'fine' ? '<small>finisce entro le ' + s.h + '</small>' : s.w === 'avvio' ? '<small>parte alle ' + s.h + '</small>' : '') + '</div>' + quando + '</div>' +
+      altro +
+      this._slider(m, c.pt, s, 'ai') +
+      '<div class="lp-row2"><button class="lp-ghost" data-ai="modifica">Modifica nella pagina</button><button class="lp-ghost" data-ai="ancora">Chiedi di nuovo</button></div>';
   }
 
   _impostazioniMacchina() {
@@ -18967,6 +19312,54 @@ const LP_STYLES = '<style>' +
   '.lpq .lp-msg{display:flex;gap:8px;align-items:flex-start;border-radius:14px;padding:11px 13px;font-size:13.5px;line-height:1.4;}' +
   '.lpq .lp-msg-ok{background:var(--lp-gbg);color:var(--lp-g2);}.lpq .lp-msg-err{background:var(--lp-rbg);color:var(--lp-r2);}' +
   '.lpq .lp-msg span{color:var(--lp-t1);}' +
+  // "Chiedi all'IA": pulsante in testata e pannello che sale dal basso (1.121.0)
+  '.lpq .lp-bar h1{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+  '.lpq .lp-aib{margin-left:auto;flex:none;height:34px;border-radius:11px;border:1px solid var(--lp-pbd);background:var(--lp-pbg);color:var(--lp-p2);display:inline-flex;align-items:center;gap:5px;padding:0 11px 0 9px;font-weight:700;font-size:13px;cursor:pointer;}' +
+  '.lpq .lp-aib ha-icon{--mdc-icon-size:17px;width:17px;height:17px;}.lpq .lp-aibs{display:none;}' +
+  '@container (max-width:400px){.lpq .lp-aibl{display:none;}.lpq .lp-aibs{display:inline;}}' +
+  '.lp-aiw{position:fixed;inset:0;z-index:99;}' +
+  '.lp-aiw .lp-aiscrim{position:absolute;inset:0;background:rgba(0,0,0,.34);}.lp-aiw.lp-dark .lp-aiscrim{background:rgba(0,0,0,.55);}' +
+  '.lp-aiw .lp-sheet{--lp-bg:var(--card-background-color,#fff);position:absolute;left:0;right:0;bottom:0;margin:0 auto;max-width:560px;max-height:90%;overflow-y:auto;overscroll-behavior:contain;' +
+  'background:var(--lp-bg);border-radius:24px 24px 0 0;padding:8px 14px calc(18px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;gap:10px;box-shadow:0 -10px 40px rgba(0,0,0,.22);}' +
+  '.lp-aiw .lp-sheet .lp-c{border-color:var(--lp-div);background:var(--lp-bg);}' +
+  '.lp-aiw .lp-grab{width:38px;height:5px;border-radius:3px;background:var(--lp-div);margin:0 auto 2px;flex:none;}' +
+  '.lp-aiw .lp-shh{display:flex;align-items:center;gap:9px;}' +
+  '.lp-aiw .lp-shh b{display:block;font-size:16px;font-weight:750;letter-spacing:-.3px;}.lp-aiw .lp-shh div>span{display:block;font-size:12px;color:var(--lp-t2);}' +
+  '.lp-aiw .lp-shi{width:32px;height:32px;border-radius:10px;background:var(--lp-p);color:#fff;display:grid;place-items:center;flex:none;}.lp-aiw .lp-shi ha-icon{--mdc-icon-size:18px;width:18px;height:18px;}' +
+  '.lp-aiw .lp-x{margin-left:auto;width:32px;height:32px;border-radius:50%;border:0;background:var(--lp-n);color:var(--lp-t2);display:grid;place-items:center;padding:0;cursor:pointer;flex:none;}' +
+  '.lp-aiw .lp-x ha-icon{--mdc-icon-size:18px;width:18px;height:18px;}' +
+  '.lp-aiw .lp-ta{width:100%;min-height:84px;resize:none;border:1px solid var(--lp-div);background:var(--lp-n);color:var(--lp-t1);border-radius:13px;padding:10px 11px;font:inherit;font-size:16px;line-height:1.4;}' +
+  '.lp-aiw .lp-ta:focus{outline:2px solid var(--lp-pbd);outline-offset:0;}' +
+  '.lp-aiw .lp-chips{display:flex;gap:5px;flex-wrap:wrap;}' +
+  '.lp-aiw .lp-chip{border:1px solid var(--lp-div);background:var(--lp-n);border-radius:20px;padding:6px 10px;font-size:12.5px;font-weight:600;color:var(--lp-t2);cursor:pointer;}' +
+  '.lp-aiw .lp-go{height:46px;border:0;border-radius:14px;background:var(--lp-p);color:#fff;font-weight:700;font-size:15px;display:flex;align-items:center;justify-content:center;gap:7px;cursor:pointer;box-shadow:0 4px 14px rgba(109,90,230,.35);flex:none;}' +
+  '.lp-aiw .lp-go:disabled{opacity:.75;cursor:default;}.lp-aiw .lp-go ha-icon{--mdc-icon-size:18px;width:18px;height:18px;}' +
+  '.lp-aiw .lp-think{display:flex;flex-direction:column;gap:7px;}' +
+  '.lp-aiw .lp-step{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--lp-t2);}' +
+  '.lp-aiw .lp-dot{width:18px;height:18px;border-radius:50%;display:grid;place-items:center;flex:none;background:var(--lp-n);}' +
+  '.lp-aiw .lp-dot ha-icon{--mdc-icon-size:12px;width:12px;height:12px;}' +
+  '.lp-aiw .lp-step.lp-ok{color:var(--lp-t1);}.lp-aiw .lp-step.lp-ok .lp-dot{background:var(--lp-gbg);color:var(--lp-g2);}' +
+  '.lp-aiw .lp-step.lp-run .lp-dot{background:none;border:2px solid var(--lp-p);border-right-color:transparent;animation:lp-spin .8s linear infinite;}' +
+  '@keyframes lp-spin{to{transform:rotate(360deg);}}' +
+  '.lp-aiw .lp-aimsg{display:flex;gap:8px;align-items:flex-start;border-radius:11px;padding:9px 10px;font-size:13px;line-height:1.4;background:var(--lp-rbg);color:var(--lp-r2);}' +
+  '.lp-aiw .lp-aimsg ha-icon{--mdc-icon-size:17px;width:17px;height:17px;}.lp-aiw .lp-aimsg span{color:var(--lp-t1);}' +
+  '.lp-aiw .lp-aiwarn{background:var(--lp-abg);color:var(--lp-a2);margin-top:8px;}' +
+  '.lp-aiw .lp-req{align-self:flex-end;max-width:88%;background:var(--lp-p);color:#fff;border-radius:16px 16px 4px 16px;padding:8px 11px;font-size:13.5px;line-height:1.4;}' +
+  '.lp-aiw .lp-ptop{display:flex;align-items:center;gap:10px;}' +
+  '.lp-aiw .lp-pic{width:46px;height:46px;border-radius:13px;background:var(--lp-p);color:#fff;display:grid;place-items:center;flex:none;}.lp-aiw .lp-pic ha-icon{--mdc-icon-size:26px;width:26px;height:26px;}' +
+  '.lp-aiw .lp-ptop b{display:block;font-size:18px;font-weight:750;letter-spacing:-.4px;}.lp-aiw .lp-ptop div>span{font-size:12.5px;color:var(--lp-t2);}' +
+  '.lp-aiw .lp-spec{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:5px;margin-top:10px;}' +
+  '.lp-aiw .lp-spec div{background:var(--lp-n);border-radius:10px;padding:6px 8px;min-width:0;}' +
+  '.lp-aiw .lp-spec span{display:block;font-size:10px;color:var(--lp-t2);font-weight:600;text-transform:uppercase;letter-spacing:.04em;}' +
+  '.lp-aiw .lp-spec b{display:block;font-size:15px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+  '.lp-aiw .lp-why{font-size:13px;line-height:1.5;margin-top:10px;}.lp-aiw .lp-why ul{margin:4px 0 0;padding-left:18px;color:var(--lp-t2);}.lp-aiw .lp-why li{margin:2px 0;}' +
+  '.lp-aiw .lp-ko{color:var(--lp-r2);}.lp-aiw .lp-okc{color:var(--lp-g2);}' +
+  '.lp-aiw .lp-altc{width:100%;display:flex;align-items:center;gap:10px;border:1px solid var(--lp-div);background:var(--lp-n);border-radius:13px;padding:9px 10px;text-align:left;cursor:pointer;}' +
+  '.lp-aiw .lp-altt{flex:1;min-width:0;}.lp-aiw .lp-altt b{display:block;font-size:13.5px;font-weight:650;}.lp-aiw .lp-altt span{display:block;font-size:12px;color:var(--lp-t2);line-height:1.35;}' +
+  '.lp-aiw .lp-alte{flex:none;text-align:right;}.lp-aiw .lp-alte b{display:block;font-size:16px;font-weight:700;}.lp-aiw .lp-alte span{font-size:10.5px;color:var(--lp-t2);}' +
+  '.lp-aiw .lp-row2{display:flex;gap:6px;}' +
+  '.lp-aiw .lp-ghost{flex:1;height:40px;border-radius:11px;border:1px solid var(--lp-div);background:var(--lp-bg);font-weight:650;font-size:13px;color:var(--lp-p2);cursor:pointer;}' +
+  '@media (prefers-reduced-motion: reduce){.lp-aiw .lp-step.lp-run .lp-dot{animation:none;}}' +
   '.lpq button:focus-visible,.lpq .lp-knob:focus-visible{outline:2px solid var(--lp-p);outline-offset:2px;}' +
   '@media (prefers-reduced-motion: reduce){.lpq .lp-blk,.lpq .lp-dw,.lpq .lp-swi::after,.lpq .lp-sw::after,.lpq .lp-ind,.lpq .lp-pt ha-icon{transition:none;}.lpq .lp-slt span{animation:none;color:var(--lp-t1);background:none;}}' +
   '@container (max-width:420px){.lpq .lp{padding:8px;}.lpq .lp-bigv{font-size:34px;}.lpq .lp-c{padding:12px;}.lpq .lp-pt b{font-size:12px;}}' +

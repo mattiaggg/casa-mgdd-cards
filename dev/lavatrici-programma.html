@@ -66,7 +66,8 @@
     'input_text.lavatrice_programma_impostazioni': S(''),
     'sensor.lavatrici_durate_aeg': S(new Date().toISOString(), { durate: {
       'Cotton Pr Cottons|40 Celsius|Normal|None': 185, 'Delicate Pr Delicates|30 Celsius|Normal|None': 65,
-      'Synthetic Pr Synthetics|40 Celsius|Normal|None': 120 } }),
+      'Synthetic Pr Synthetics|40 Celsius|Normal|None': 120, 'Cotton Pr Towels|40 Celsius|Normal|None': 187,
+      'Denim Pr Denim|30 Celsius|Normal|None': 110 } }),
   };
   let dark = false;
   let rifiuta = false;
@@ -124,6 +125,20 @@
                 else { put('sensor.' + P + 'appliancestate', 'Running'); put('sensor.' + P + 'cyclephase', 'Wash'); e = { ok: true, messaggio: 'Lavaggio avviato.' }; }
               } else e = { ok: true, messaggio: 'Impostazioni mandate alla lavatrice.' };
             }
+          } else if (s === 'lavatrice_consiglio_ia') {
+            // risposta finta di Gemini (1.121.0): "11" = non ci sta, "boh" = non capito
+            const q = String(data.richiesta || '').toLowerCase();
+            const base = { capito: true, programma: 'Cotton Pr Towels', temperatura: 40, centrifuga: 1200, risciacqui: 1, antipiega: 'no', risparmio: 'Normal',
+              prelavaggio: false, smacchiatore: false, notte: false, stop_acqua: false, quando: 'fine', ora: '17:00',
+              perche: 'Programma pensato per la spugna di cotone.\nColori misti: 40 gradi, cosi\' non stingono.\n1200 giri: asciugano bene e restano morbidi.',
+              avvisi: 'Metti un foglio acchiappacolore.', alt_programma: 'nessuno' };
+            if (q.includes('boh')) e = { ok: true, proposta: { capito: false, domanda: 'Cosa devi lavare? Dimmi tessuto e colori dei capi.' } };
+            else if (q.includes('11')) e = { ok: true, proposta: Object.assign(base, { ora: '11:00', alt_programma: 'Cotton Pr Cottons', alt_temperatura: 40, alt_centrifuga: 1200, alt_risciacqui: 0, alt_risparmio: 'Daily', alt_nota: 'Cotone Quick ci sta: lava la spugna un po\' meno a fondo.' }) };
+            else if (q.includes('errore')) e = { ok: false, messaggio: 'L\'IA non ha risposto. Riprova tra poco o scegli il programma a mano.' };
+            else if (q.includes('jeans')) e = { ok: true, proposta: Object.assign(base, { programma: 'Denim Pr Denim', temperatura: 30, centrifuga: 800, risciacqui: 0, antipiega: 'si', ora: '20:00', perche: 'Programma per il denim. 30 gradi per non scolorire.', avvisi: 'Lavali al rovescio.' }) };
+            else e = { ok: true, proposta: base };
+            log('  → ' + JSON.stringify(e));
+            return setTimeout(() => res({ context: {}, response: e }), 1200);
           } else if (s === 'lavatrice_programma_annulla') {
             put('sensor.' + P + 'appliancestate', 'Ready To Start'); put('number.' + P + 'starttime', 0);
             e = { ok: true, messaggio: 'Programmazione annullata.' };
