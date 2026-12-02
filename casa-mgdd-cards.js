@@ -13,7 +13,7 @@
  * casa-mgdd-laundry-program-card, casa-mgdd-laundry-tile-card,
  * casa-mgdd-purifier-tile-card, casa-mgdd-temperature-card.
  *
- * Version: 1.121.1
+ * Version: 1.121.2
  */
 
 // Inter, chiesto una volta sola per pagina.
@@ -18120,7 +18120,7 @@ class LaundryProgramCard extends HTMLElement {
     clearInterval(this._tick);
     this._tick = null;
     // uscendo dalla vista il pannello dell'IA si chiude (il testo scritto resta)
-    if (this._ai) { this._ai = null; this._aiN = (this._aiN || 0) + 1; if (this._aiEl) this._aiEl.remove(); this._aiEl = null; }
+    this._aiChiudi(true);
   }
 
   set hass(hass) {
@@ -18896,7 +18896,7 @@ class LaundryProgramCard extends HTMLElement {
     } else if (a === 'alt') {
       this._ai.sel = this._ai.sel ? 0 : 1;
       this._aiRender();
-      const sh = this.querySelector('.lp-sheet');
+      const sh = this.querySelector('.lp-shb');
       if (sh) sh.scrollTop = 0;
     } else if (a === 'ancora') {
       this._ai = { fase: 'chiedi' };
@@ -18923,6 +18923,11 @@ class LaundryProgramCard extends HTMLElement {
     this._aiN = (this._aiN || 0) + 1; // una risposta che arriva dopo la chiusura non riapre niente
     const el = this._aiEl;
     this._aiEl = null;
+    if (this._aiVv) {
+      if (window.visualViewport) { window.visualViewport.removeEventListener('resize', this._aiVv); window.visualViewport.removeEventListener('scroll', this._aiVv); }
+      window.removeEventListener('resize', this._aiVv);
+      this._aiVv = null;
+    }
     if (!el) return;
     const sh = el.querySelector('.lp-sheet');
     const sc = el.querySelector('.lp-aiscrim');
@@ -19018,25 +19023,31 @@ class LaundryProgramCard extends HTMLElement {
       el = document.createElement('div');
       this.appendChild(el);
       this._aiEl = el;
+      if (!this._aiVv) {
+        this._aiVv = () => { if (this._aiEl) this._aiVista(this._aiEl); };
+        if (window.visualViewport) { window.visualViewport.addEventListener('resize', this._aiVv); window.visualViewport.addEventListener('scroll', this._aiVv); }
+        window.addEventListener('resize', this._aiVv);
+      }
     }
     el.className = 'lpq lp-aiw' + (dark ? ' lp-dark' : '');
     const ai = this._ai;
     const icoSp = '<span class="lp-shi">' + ldIco('creation') + '</span>';
     const x = '<button class="lp-x" data-ai="chiudi" aria-label="Chiudi">' + ldIco('close') + '</button>';
-    let body;
-    if (ai.fase === 'proposta') body = this._aiProposta();
+    let head, body, foot = '';
+    if (ai.fase === 'proposta') [head, body, foot] = this._aiProposta();
     else {
       const att = ai.fase === 'attesa';
       const passo = (cls, t) => '<div class="lp-step ' + cls + '"><span class="lp-dot">' + (cls === 'lp-ok' ? ldIco('check') : '') + '</span>' + t + '</div>';
-      body = '<div class="lp-shh">' + icoSp + '<div><b>Chiedi all’IA</b><span>Cosa lavi e per quando deve finire</span></div>' + x + '</div>' +
-        '<textarea id="lp-ai-ta" class="lp-ta" rows="3" placeholder="Es. asciugamani, colori misti, deve finire per le 17" aria-label="Cosa devi lavare"' + (att ? ' readonly' : '') + '>' + mgddEsc(this._aiTesto || '') + '</textarea>' +
+      head = '<div class="lp-shh">' + icoSp + '<div><b>Chiedi all’IA</b><span>Cosa lavi e per quando deve finire</span></div>' + x + '</div>';
+      body = '<textarea id="lp-ai-ta" class="lp-ta" rows="3" placeholder="Es. asciugamani, colori misti, deve finire per le 17" aria-label="Cosa devi lavare"' + (att ? ' readonly' : '') + '>' + mgddEsc(this._aiTesto || '') + '</textarea>' +
         (att ? '' : '<div class="lp-chips">' + LP_AI_ESEMPI.map((c) => '<button class="lp-chip" data-ai="chip" data-t="' + mgddEsc(c[1]) + '">' + mgddEsc(c[0]) + '</button>').join('') + '</div>') +
         (ai.msg ? '<div class="lp-aimsg">' + ldIco('alert-circle-outline') + '<span>' + mgddEsc(ai.msg) + '</span></div>' : '') +
         '<button class="lp-go" data-ai="chiedi"' + (att ? ' disabled' : '') + '>' + ldIco('creation') + '<span>' + (att ? 'Sto pensando…' : 'Proponi programma') + '</span></button>' +
         (att ? '<div class="lp-think">' + passo('lp-ok', 'Letti i ' + LP_PROGS.length + ' programmi e le durate misurate') + passo('lp-run', 'Gemini sceglie programma e opzioni…') + passo('', 'Controllo i vincoli e calcolo l’orario') + '</div>' : '') +
         '<div class="lp-note">Non manda niente alla lavatrice: prima vedi la proposta.</div>';
     }
-    const html = '<div class="lp-aiscrim" data-ai="chiudi"></div><div class="lp-sheet" role="dialog" aria-modal="true" aria-label="Chiedi all’IA"><div class="lp-grab"></div>' + body + '</div>';
+    const html = '<div class="lp-aiscrim" data-ai="chiudi"></div><div class="lp-sheet" role="dialog" aria-modal="true" aria-label="Chiedi all’IA"><div class="lp-grab"></div>' + head +
+      '<div class="lp-shb">' + body + '</div>' + (foot ? '<div class="lp-shf">' + foot + '</div>' : '') + '</div>';
     const fase = ai.fase + ':' + (ai.sel || 0);
     if (nuovo || el._fase !== fase) {
       // cambio di fase: si riscrive; il testo scritto e' in this._aiTesto
@@ -19048,6 +19059,7 @@ class LaundryProgramCard extends HTMLElement {
       if (!mgddTryPatch(el, html)) el.innerHTML = html;
       el._html = html;
     }
+    this._aiVista(el);
     if (nuovo && ai.nuovo && this._anim()) {
       ai.nuovo = false;
       const sh = el.querySelector('.lp-sheet');
@@ -19055,6 +19067,26 @@ class LaundryProgramCard extends HTMLElement {
       if (sh) sh.animate([{ transform: 'translateY(100%)' }, { transform: 'none' }], { duration: 380, easing: 'cubic-bezier(.2,.8,.2,1)' });
       if (sc) sc.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 300 });
     }
+  }
+
+  // Il pannello e' position:fixed dentro la card, ma "fixed" non sempre e' lo schermo visibile:
+  // un antenato con transform/filter/contain (vista di HA) lo lega a se', e su iPhone (tastiera,
+  // zoom) o in una webview la parte visibile e' piu' piccola del layout. Allora il fondo del
+  // pannello, con lo scorrimento, finisce fuori vista. Qui lo si adatta allo schermo visibile.
+  _aiVista(el) {
+    el.style.top = el.style.left = el.style.width = el.style.height = el.style.right = el.style.bottom = '';
+    const vv = window.visualViewport;
+    const de = document.documentElement;
+    const T = vv ? vv.offsetTop : 0, L = vv ? vv.offsetLeft : 0;
+    const W = vv ? vv.width : de.clientWidth || window.innerWidth;
+    const H = vv ? vv.height : de.clientHeight || window.innerHeight;
+    const r = el.getBoundingClientRect();
+    if (Math.abs(r.top - T) < 1 && Math.abs(r.left - L) < 1 && Math.abs(r.height - H) < 2 && Math.abs(r.width - W) < 2) return;
+    el.style.top = (T - r.top) + 'px';
+    el.style.left = (L - r.left) + 'px';
+    el.style.width = W + 'px';
+    el.style.height = H + 'px';
+    el.style.right = el.style.bottom = 'auto';
   }
 
   _aiProposta() {
@@ -19098,7 +19130,7 @@ class LaundryProgramCard extends HTMLElement {
         '<button class="lp-altc" data-ai="alt"><span class="lp-altt"><b>' + mgddEsc(lpRiassunto(oa.s) + (oa.s.tm !== 'Normal' && lpProg(oa.s.p).F.has('TM') ? ' · ' + LP_TM[oa.s.tm] : '')) + '</b><span>' + mgddEsc(ai.sel ? 'quella scelta per prima' : d.alt_nota || '') + '</span></span>' +
         '<span class="lp-alte"><b' + (ca.entro === false ? ' class="lp-ko"' : ca.entro ? ' class="lp-okc"' : '') + '>' + (ca.fine ? lpHM(ca.fine) : '—') + '</b><span>finisce</span></span></button></div>';
     }
-    return '<div class="lp-shh"><span class="lp-shi">' + ldIco('creation') + '</span><div><b>Proposta</b><span>da Gemini, controllata dalla card</span></div>' + x + '</div>' +
+    return ['<div class="lp-shh"><span class="lp-shi">' + ldIco('creation') + '</span><div><b>Proposta</b><span>da Gemini, controllata dalla card</span></div>' + x + '</div>',
       '<div class="lp-req">' + mgddEsc(ai.testo) + '</div>' +
       '<div class="lp-c"><div class="lp-ptop"><span class="lp-pic">' + ldIco(p.ic || 'washing-machine') + '</span><div><b>' + mgddEsc(p.n) + '</b><span>' + (c.dur != null ? (c.esatta ? 'durata misurata ' : 'durata stimata ') + lpDur(c.dur) : 'durata non ancora misurata') + '</span></div></div>' +
       '<div class="lp-spec">' + celle.join('') + '</div>' +
@@ -19107,9 +19139,9 @@ class LaundryProgramCard extends HTMLElement {
       (motivi.length ? '<div class="lp-why">' + (ai.sel ? 'Perché questa:' : 'Perché:') + '<ul>' + motivi.map((r) => '<li>' + mgddEsc(r) + '</li>').join('') + '</ul></div>' : '') +
       avvisi.map((r) => '<div class="lp-aimsg lp-aiwarn">' + ldIco('alert-outline') + '<span>' + mgddEsc(r) + '</span></div>').join('') + '</div>' +
       '<div class="lp-c"><div class="lp-lbl">Quando' + (s.w === 'fine' ? '<small>finisce entro le ' + s.h + '</small>' : s.w === 'avvio' ? '<small>parte alle ' + s.h + '</small>' : '') + '</div>' + quando + '</div>' +
-      altro +
+      altro,
       this._slider(m, c.pt, s, 'ai') +
-      '<div class="lp-row2"><button class="lp-ghost" data-ai="modifica">Modifica nella pagina</button><button class="lp-ghost" data-ai="ancora">Chiedi di nuovo</button></div>';
+      '<div class="lp-row2"><button class="lp-ghost" data-ai="modifica">Modifica nella pagina</button><button class="lp-ghost" data-ai="ancora">Chiedi di nuovo</button></div>'];
   }
 
   _impostazioniMacchina() {
@@ -19319,8 +19351,12 @@ const LP_STYLES = '<style>' +
   '@container (max-width:400px){.lpq .lp-aibl{display:none;}.lpq .lp-aibs{display:inline;}}' +
   '.lp-aiw{position:fixed;inset:0;z-index:99;}' +
   '.lp-aiw .lp-aiscrim{position:absolute;inset:0;background:rgba(0,0,0,.34);}.lp-aiw.lp-dark .lp-aiscrim{background:rgba(0,0,0,.55);}' +
-  '.lp-aiw .lp-sheet{--lp-bg:var(--card-background-color,#fff);position:absolute;left:0;right:0;bottom:0;margin:0 auto;max-width:560px;max-height:90%;overflow-y:auto;overscroll-behavior:contain;' +
+  '.lp-aiw .lp-sheet{--lp-bg:var(--card-background-color,#fff);position:absolute;left:0;right:0;bottom:0;margin:0 auto;max-width:560px;max-height:90%;overflow:hidden;' +
   'background:var(--lp-bg);border-radius:24px 24px 0 0;padding:8px 14px calc(18px + env(safe-area-inset-bottom,0px));display:flex;flex-direction:column;gap:10px;box-shadow:0 -10px 40px rgba(0,0,0,.22);}' +
+  '.lp-aiw .lp-sheet>*{flex:none;}' +
+  '.lp-aiw .lp-sheet>.lp-shb{flex:0 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;display:flex;flex-direction:column;gap:10px;margin:0 -14px;padding:0 14px 2px;}' +
+  '.lp-aiw .lp-shb>*{flex:none;}' +
+  '.lp-aiw .lp-shf{display:flex;flex-direction:column;gap:8px;margin:0 -14px -4px;padding:10px 14px 0;border-top:1px solid var(--lp-div);}' +
   '.lp-aiw .lp-sheet .lp-c{border-color:var(--lp-div);background:var(--lp-bg);}' +
   '.lp-aiw .lp-grab{width:38px;height:5px;border-radius:3px;background:var(--lp-div);margin:0 auto 2px;flex:none;}' +
   '.lp-aiw .lp-shh{display:flex;align-items:center;gap:9px;}' +
