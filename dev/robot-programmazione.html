@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Banco pulizie programmate robot</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@mdi/font@7.4.47/css/materialdesignicons.min.css">
+<style>
+  body { margin: 0; font-family: Inter, -apple-system, "Segoe UI", sans-serif; }
+  body.dark { background: #111; --card-background-color: #1c1c1c; --primary-text-color: #e1e1e1; --secondary-text-color: #9b9b9b; --divider-color: rgba(225,225,225,.12); }
+  body.light { background: #f3f4f5; --card-background-color: #fff; --primary-text-color: #212121; --secondary-text-color: #727272; --divider-color: rgba(0,0,0,.12); }
+  .bar { display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 16px; font-size: 12px; background: #222; color: #ddd; align-items: center; }
+  .bar button { font: inherit; }
+  .wrap { display: flex; flex-wrap: wrap; gap: 16px; padding: 8px; align-items: flex-start; }
+  #host { width: 390px; max-width: 100%; }
+  #tile { width: 384px; }
+  ha-card { display: block; background: var(--card-background-color); border: 1px solid var(--divider-color); border-radius: 12px; }
+  ha-icon { display: inline-flex; align-items: center; justify-content: center; }
+  ha-icon i { font-size: var(--mdc-icon-size, 24px); line-height: 1; }
+  #log { font: 12px monospace; color: var(--secondary-text-color); margin: 16px; white-space: pre-wrap; }
+</style>
+</head>
+<body class="light">
+<div class="bar">
+  <span>Casa:</span>
+  <button data-casa="0">vuota</button>
+  <button data-casa="1">Mattia in casa</button>
+  <span>|</span>
+  <span>Robot:</span>
+  <button data-rob="docked">in base</button>
+  <button data-rob="cleaning">sta pulendo</button>
+  <button data-rob="unavailable">scollegato</button>
+  <span>|</span>
+  <button id="attesa">Metti in attesa la prima</button>
+  <button id="vuoto">Svuota</button>
+  <button id="dark">Chiaro / scuro</button>
+  <button id="w">Larghezza 375 / 900</button>
+</div>
+<div class="wrap"><div id="host"></div><div id="tile"></div></div>
+<div id="log"></div>
+<script>
+  window.customCards = window.customCards || [];
+  customElements.define('ha-icon', class extends HTMLElement {
+    static get observedAttributes() { return ['icon']; }
+    connectedCallback() { this._draw(); }
+    attributeChangedCallback() { this._draw(); }
+    _draw() { this.innerHTML = '<i class="mdi mdi-' + (this.getAttribute('icon') || '').replace('mdi:', '') + '"></i>'; }
+  });
+</script>
+<script src="../casa-mgdd-cards.js"></script>
+<script>
+  const AQ = 'vacuum.aqua20_pro_ultra';
+  const L20 = 'vacuum.dreamebot_l20_ultra_complete';
+  const T = (id, seg, mode) => [(seg.length ? seg : [null]).map((s, i) => Object.assign({ order: i + 1, cleaning_mode: mode }, s == null ? {} : { segment_id: s }))];
+  const SC_AQ = {
+    32: { id: 32, index: 1, name: 'Aspira + Lava', tasks: T(32, [], 3) },
+    33: { id: 33, index: 2, name: 'Aspira + Lava Approfondita', tasks: T(33, [], 3) },
+    34: { id: 34, index: 3, name: 'Aspira Zona Giorno', tasks: T(34, [2], 0) },
+    35: { id: 35, index: 4, name: 'Aspira tutta la casa', tasks: T(35, [], 0) },
+    36: { id: 36, index: 5, name: 'Aspira Zona Notte', tasks: T(36, [10, 9, 8, 4, 1, 7], 0) },
+    37: { id: 37, index: 6, name: 'Aspira Camera + Bagno', tasks: T(37, [1, 4], 0) },
+  };
+  const SC_L20 = {
+    32: { id: 32, index: 1, name: 'Aspira + Lava tutta la casa', tasks: T(32, [], 3) },
+    33: { id: 33, index: 2, name: 'Aspira tutta la casa', tasks: T(33, [], 0) },
+    34: { id: 34, index: 3, name: 'Aspira Zona giorno', tasks: T(34, [4], 0) },
+  };
+  const now = new Date();
+  const wd = (now.getDay() + 6) % 7;
+  let prog = [
+    { id: 'a1', v: AQ, r: 35, n: 'Aspira tutta la casa', rn: 'Aqua20 Ultra', days: [1, 2, 4], ora: '14:00', on: true, casa: 'aspetta', oggi: true, avv: true },
+    { id: 'a2', v: AQ, r: 32, n: 'Aspira + Lava', rn: 'Aqua20 Ultra', days: [5], ora: '14:00', on: true, casa: 'aspetta', oggi: false, avv: false },
+    { id: 'a3', v: AQ, r: 34, n: 'Aspira Zona Giorno', rn: 'Aqua20 Ultra', days: [0, wd], ora: '20:15', on: true, casa: 'parti', oggi: false, avv: false },
+    { id: 'a4', v: AQ, r: 33, n: 'Aspira + Lava Approfondita', rn: 'Aqua20 Ultra', days: [6], ora: '13:30', on: false, casa: 'salta', oggi: false, avv: false },
+  ];
+  let saltate = [], attese = [], rinvii = [];
+  let casa = 0, rob = 'docked', dark = false;
+  const log = (t) => { document.getElementById('log').textContent = new Date().toLocaleTimeString() + '  ' + t + '\n' + document.getElementById('log').textContent; };
+  function states() {
+    const st = {};
+    st[AQ] = { state: rob, attributes: { friendly_name: 'Aqua20 Pro Ultra', battery: rob === 'cleaning' ? 74 : 100, cleaning_progress: rob === 'cleaning' ? 42 : 0,
+      shortcuts: Object.fromEntries(Object.entries(SC_AQ).map(([k, v]) => [k, Object.assign({}, v, { running: rob === 'cleaning' && k === '35' })])) } };
+    st[L20] = { state: 'docked', attributes: { friendly_name: 'DreameBot L20', battery: 100, shortcuts: SC_L20 } };
+    st['sensor.robot_programmazioni'] = { state: String(prog.filter((p) => p.on).length), attributes: { programmazioni: prog, saltate, attese, rinvii, aggiornato: new Date().toISOString() + Math.random() } };
+    st['zone.home'] = { state: String(casa), attributes: {} };
+    st['person.mattia'] = { state: casa ? 'home' : 'not_home', attributes: { friendly_name: 'Mattia' } };
+    st['person.deborah'] = { state: 'not_home', attributes: { friendly_name: 'Deborah' } };
+    return st;
+  }
+  const hass = () => ({
+    states: states(),
+    themes: { darkMode: dark },
+    callService: (d, s, data) => {
+      log(d + '.' + s + ' ' + JSON.stringify(data));
+      if (s === 'robot_programmazione' && data.op === 'salva') prog = prog.filter((p) => p.v !== data.v).concat(data.lista.map((p) => Object.assign({}, p, { v: data.v })));
+      if (s === 'robot_programmazione' && data.op === 'salta') saltate.push(data.chiave);
+      setTimeout(push, 150);
+      return Promise.resolve({});
+    },
+  });
+  const card = document.createElement('casa-mgdd-robot-schedule-card');
+  card.setConfig({ robots: [{ entity: AQ, name: 'Aqua20 Ultra' }, { entity: L20, name: 'L20 Ultra' }], back: '/lovelace/0' });
+  document.getElementById('host').appendChild(card);
+  const hc = document.createElement('ha-card');
+  const tile = document.createElement('casa-mgdd-vacuum-card');
+  tile.setConfig({ entity: AQ, name: 'Dreame Aqua20 Ultra', layout: 'tile', programmazione: '/lovelace/robot-programmazione' });
+  hc.appendChild(tile);
+  document.getElementById('tile').appendChild(hc);
+  function push() { const h = hass(); card.hass = h; tile.hass = h; }
+  push();
+  document.querySelectorAll('[data-casa]').forEach((b) => b.addEventListener('click', () => { casa = +b.dataset.casa; push(); }));
+  document.querySelectorAll('[data-rob]').forEach((b) => b.addEventListener('click', () => { rob = b.dataset.rob; push(); }));
+  document.getElementById('attesa').addEventListener('click', () => { attese = [{ id: 'a1', fino: new Date(Date.now() + 150 * 60000).toISOString() }]; push(); });
+  document.getElementById('vuoto').addEventListener('click', () => { prog = []; attese = []; push(); });
+  document.getElementById('dark').addEventListener('click', () => { dark = !dark; document.body.className = dark ? 'dark' : 'light'; push(); });
+  document.getElementById('w').addEventListener('click', () => { const h = document.getElementById('host'); h.style.width = h.style.width === '900px' ? '390px' : '900px'; });
+  window.addEventListener('location-changed', () => log('naviga a ' + location.pathname));
+</script>
+</body>
+</html>

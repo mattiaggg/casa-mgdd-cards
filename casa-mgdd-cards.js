@@ -11,9 +11,10 @@
  * casa-mgdd-vacuum-card, casa-mgdd-laundry-card, casa-mgdd-monitor-card,
  * casa-mgdd-quick-actions-card, casa-mgdd-scenes-card,
  * casa-mgdd-laundry-program-card, casa-mgdd-laundry-tile-card,
- * casa-mgdd-purifier-tile-card, casa-mgdd-temperature-card.
+ * casa-mgdd-purifier-tile-card, casa-mgdd-temperature-card,
+ * casa-mgdd-robot-schedule-card.
  *
- * Version: 1.121.2
+ * Version: 1.122.0
  */
 
 // Inter, chiesto una volta sola per pagina.
@@ -12776,7 +12777,19 @@ class VacuumCard extends HTMLElement {
     this._routines().forEach((r) => {
       out += '|' + r.entity + (r.ok ? 1 : 0) + (r.running ? 1 : 0);
     });
+    if (this.config.programmazione) {
+      const pr = this._prossima();
+      out += '|' + (pr ? pr.at.getTime() : 0);
+    }
     return out;
+  }
+
+  // Prossima pulizia programmata da HA per questo robot (casa-mgdd-robot-schedule-card).
+  _prossima() {
+    if (!this.config.programmazione || typeof rsDati !== 'function') return null;
+    const D = rsDati(this._hass);
+    if (!D.ok) return null;
+    return rsProssima(D.prog.filter((p) => p.v === this.config.entity), D.saltate, D.rinvii, new Date());
   }
 
   _num(x) {
@@ -12919,6 +12932,9 @@ class VacuumCard extends HTMLElement {
       ico = 'robot-vacuum-variant';
       l2 = bat != null ? 'Batteria ' + bat + '%' + (a.charging && bat < 100 ? ', in carica' : '') : '';
       l3 = stats.length ? 'Ultima pulizia: ' + stats.join(' · ') : '';
+      // con la pagina delle pulizie programmate (1.122.0) da fermo si dice la prossima
+      const pr = this._prossima();
+      if (pr) l3 = 'Prossima pulizia ' + rsQuando(pr);
     }
     const btn = { cmd: 'toggle', ico: 'lightning-bolt-outline', t: 'Routine', chev: true };
     if (sent) l3 = 'Comando inviato';
@@ -12940,6 +12956,9 @@ class VacuumCard extends HTMLElement {
           : '<span class="lt-l3">Nessuna routine trovata</span>') +
         '</div>' +
         (busy && ph.task ? '<div class="lt-l3 vt-nt">Le routine tornano disponibili con il robot in base.</div>' : '') +
+        (this.config.programmazione ? '<button class="vt-r vt-prog" data-go="1">' + ldIco('calendar-clock') + '<span class="vt-rn">Pulizie programmate' +
+          (() => { const pr = this._prossima(); return '<span class="vt-rs">' + (pr ? 'prossima ' + rsQuando(pr) : 'nessuna in programma') + '</span>'; })() +
+          '</span>' + ldIco('chevron-right') + '</button>' : '') +
         '</div>';
     }
 
@@ -13104,6 +13123,14 @@ class VacuumCard extends HTMLElement {
       this._press(s.getAttribute('data-sc'));
       return;
     }
+    if (t.closest('[data-go]') && this.config.programmazione) {
+      ev.stopPropagation();
+      history.pushState(null, '', this.config.programmazione);
+      const ne = new Event('location-changed', { bubbles: true, composed: true });
+      ne.detail = { replace: false };
+      window.dispatchEvent(ne);
+      return;
+    }
     // Il resto della tessera, corona compresa, apre e chiude le routine.
     if (t.closest('.vac-t')) this._cmd('toggle');
   }
@@ -13232,6 +13259,8 @@ function vacTileStyles() {
     '.ltq .vt-c:hover,.ltq .vt-r:not(.vt-off):hover{box-shadow:0 0 0 2px rgba(127,127,127,.22);}' +
     '.ltq .vt-c:focus-visible,.ltq .vt-r:focus-visible{outline:2px solid var(--lt-p);outline-offset:2px;}' +
     '.ltq .vt-nt{margin-top:0;white-space:normal;}' +
+    '.ltq .vt-prog{width:100%;margin-top:6px;}.ltq .vt-prog .vt-rn{flex:1;}.ltq .vt-prog ha-icon{color:#0B8793;}' +
+    '.ltq .vt-prog .vt-rs{color:var(--lt-t2);font-weight:550;}' +
     '</style>');
   return VAC_TILE_CSS;
 }
@@ -20848,4 +20877,907 @@ window.customCards.push({
   type: 'casa-mgdd-temperature-card',
   name: 'Casa MGDD Temperature',
   description: 'Vista temperature in una card: fascia allerte (pioggia iLMeteo e Protezione Civile), meteo delle prossime ore e dei giorni, Media casa con scostamento delle stanze, zone e stanze con curve delle ultime 48 h. Opzioni: title, weather_entity, dpc_entities, dpc_zone_entity, rain_alert_mm, rain_alert_hours, zona_giorno, zona_notte, chart_hours, rooms (name, temp, hum, media).',
+});
+
+// ============================================================================
+// casa-mgdd-robot-schedule-card — Pulizie programmate dei robot Dreame
+// ============================================================================
+// Pagina (vista panel) per programmare le pulizie dei robot da HA invece che
+// dall'app Dreame (2026-12-09): l'integrazione dreame_vacuum non sa scrivere le
+// programmazioni nel robot, quindi le tiene HA. Mockup approvato:
+// docs/mockup-robot-programmazione-2026-12-09.html (cartella HA). Stessa struttura
+// e animazioni della pagina programma lavatrice, colori petrolio e azzurro.
+// Le durate non ci sono apposta: mancano ancora i tempi delle pulizie (scelta
+// dell'utente); la settimana segna solo quando parte, con un blocco di larghezza fissa.
+//
+// Pezzi in HA (package robot + script + automazione):
+//   sensor.robot_programmazioni   attributi programmazioni, saltate, attese, rinvii, eventi
+//   script.robot_programmazione   op salva {v, lista} | salta {chiave id@AAAA-MM-GG}
+//   script.robot_programmazione_avvia  {id, forza} (Avvia ora: forza = niente controlli
+//                                 su casa e "una al giorno"; robot in base resta obbligatorio)
+//   automation.robot_pulizie_programmate  avviso, avvio, attese, Rimanda / Salta
+// Ogni programmazione: {id, v, r (id della scorciatoia, non il numero del pulsante),
+//   n, rn, days [0=lun..6=dom], ora "HH:MM", on, casa parti|aspetta|salta, oggi, avv}.
+// Le routine vengono dall'attributo `shortcuts` del vacuum (nome, stanze, modo).
+//
+// Config:
+//   robots: [{entity: vacuum.x, name: Aqua20 Ultra}, ...]
+//   back: /lovelace/0           (se la pagina non e' stata aperta da un'altra vista)
+//   persons: [person.a, ...]    (chi e' in casa, solo per le scritte)
+// Banco: dev/robot-programmazione.html.
+
+const RS_E = { prog: 'sensor.robot_programmazioni', home: 'zone.home' };
+const RS_DN = ['L', 'M', 'M', 'G', 'V', 'S', 'D'];
+const RS_DL = ['lun.', 'mar.', 'mer.', 'gio.', 'ven.', 'sab.', 'dom.'];
+const RS_DF = ['Lunedì', 'Martedì', 'Mercoledì', 'Giovedì', 'Venerdì', 'Sabato', 'Domenica'];
+const RS_SLOT = 40; // larghezza fissa del blocco (minuti) finche' non ci sono le durate vere
+const RS_A = 6 * 60; // la striscia dell'ora va dalle 6 alle 24, partenza max 23:00
+const RS_S = 18 * 60;
+const RS_MAX = 23 * 60;
+
+function rsHm(m) {
+  m = ((Math.round(m) % 1440) + 1440) % 1440;
+  return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+}
+function rsMin(s) {
+  const p = String(s || '').split(':');
+  const h = parseInt(p[0], 10);
+  const m = parseInt(p[1], 10);
+  return isNaN(h) ? 15 * 60 : h * 60 + (isNaN(m) ? 0 : m);
+}
+function rsDur(m) {
+  m = Math.max(0, Math.round(m));
+  return m >= 60 ? Math.floor(m / 60) + ' h ' + String(m % 60).padStart(2, '0') : m + ' min';
+}
+function rsGiorni(d) {
+  const s = (d || []).slice().sort((a, b) => a - b);
+  const k = s.join('');
+  if (k === '0123456') return 'ogni giorno';
+  if (k === '01234') return 'lun.–ven.';
+  if (k === '56') return 'sab. e dom.';
+  return s.length ? s.map((x) => RS_DL[x]).join(' ') : 'nessun giorno';
+}
+function rsWd(d) {
+  return (d.getDay() + 6) % 7;
+}
+function rsYmd(d) {
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+
+// Routine del robot dall'attributo `shortcuts`, nell'ordine dell'app.
+function rsRoutine(hass, entity) {
+  const v = hass && hass.states[entity];
+  const sc = (v && v.attributes && v.attributes.shortcuts) || {};
+  return Object.keys(sc).map((k) => sc[k]).filter((x) => x && x.id != null)
+    .sort((a, b) => (a.index || 0) - (b.index || 0))
+    .map((x) => {
+      const n = String(x.name || 'Routine ' + x.id);
+      const tasks = Array.isArray(x.tasks) ? x.tasks : [];
+      const first = Array.isArray(tasks[0]) ? tasks[0] : [];
+      const seg = first.filter((t) => t && t.segment_id != null).length;
+      const modi = {};
+      tasks.forEach((g) => (Array.isArray(g) ? g : []).forEach((t) => { if (t) modi[t.cleaning_mode] = 1; }));
+      const lava = modi[1] || modi[2] || modi[3];
+      const asp = modi[0] || modi[2] || modi[3];
+      const ic = /approfond/i.test(n) ? 'waves' : /notte/i.test(n) ? 'bed-outline' : /giorno/i.test(n) ? 'sofa-outline'
+        : /bagno|camera/i.test(n) ? 'shower' : lava ? 'water-outline' : 'home-outline';
+      return {
+        id: Number(x.id),
+        n,
+        ic,
+        running: !!x.running,
+        z: seg === 0 ? 'tutta la casa' : seg === 1 ? '1 stanza' : seg + ' stanze',
+        modo: asp && lava ? 'aspira e lava' : lava ? 'lava' : 'aspira',
+        passate: tasks.length,
+      };
+    });
+}
+
+// Dati del sensore: programmazioni di tutti i robot e stato di contorno.
+function rsDati(hass) {
+  const s = hass && hass.states[RS_E.prog];
+  const a = (s && s.attributes) || {};
+  return {
+    ok: !!s,
+    prog: Array.isArray(a.programmazioni) ? a.programmazioni : [],
+    saltate: Array.isArray(a.saltate) ? a.saltate : [],
+    attese: Array.isArray(a.attese) ? a.attese : [],
+    rinvii: Array.isArray(a.rinvii) ? a.rinvii : [],
+    agg: a.aggiornato || '',
+  };
+}
+
+// Prossima partenza fra le programmazioni `lista` (accese), saltate e rinvii compresi.
+// {at: Date, k: giorni da oggi, p, tipo: avvio|rinvio, giorno}
+function rsProssima(lista, saltate, rinvii, now) {
+  let best = null;
+  const t0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  (lista || []).forEach((p) => {
+    if (!p.on || !p.days || !p.days.length) return;
+    const m = rsMin(p.ora);
+    for (let k = 0; k < 8; k++) {
+      const d = new Date(t0.getFullYear(), t0.getMonth(), t0.getDate() + k, Math.floor(m / 60), m % 60);
+      if (d <= now || p.days.indexOf(rsWd(d)) < 0) continue;
+      if ((saltate || []).indexOf(p.id + '@' + rsYmd(d)) >= 0) continue;
+      if (!best || d < best.at) best = { at: d, k, p, tipo: 'avvio', giorno: rsYmd(d) };
+      break;
+    }
+  });
+  (rinvii || []).forEach((r) => {
+    const p = (lista || []).find((x) => x.id === r.id);
+    const d = new Date(r.at);
+    if (!p || isNaN(d) || d <= now) return;
+    if (!best || d < best.at) {
+      const k = Math.round((new Date(d.getFullYear(), d.getMonth(), d.getDate()) - t0) / 864e5);
+      best = { at: d, k, p, tipo: 'rinvio', giorno: rsYmd(d) };
+    }
+  });
+  return best;
+}
+
+// "oggi alle 14:00", "domani alle 14:00", "gio. alle 14:00" (la usa anche la tile del robot)
+function rsQuando(b) {
+  const g = b.k === 0 ? 'oggi' : b.k === 1 ? 'domani' : RS_DL[rsWd(b.at)];
+  return g + ' alle ' + rsHm(b.at.getHours() * 60 + b.at.getMinutes());
+}
+
+class RobotScheduleCard extends HTMLElement {
+  setConfig(config) {
+    const c = Object.assign({ back: '/lovelace/0', persons: ['person.mattia', 'person.deborah'] }, config || {});
+    let robots = c.robots;
+    if (!Array.isArray(robots) || !robots.length) robots = c.entity ? [{ entity: c.entity }] : [];
+    if (!robots.length) throw new Error('Indica almeno un robot in `robots`');
+    c.robots = robots.map((r) => (typeof r === 'string' ? { entity: r } : r));
+    this.config = c;
+    if (!this._robot || !c.robots.some((r) => r.entity === this._robot)) this._robot = c.robots[0].entity;
+    this._ed = null;
+    this._entra = true;
+    this._loc = {};
+    if (!this._wired) {
+      this._wired = true;
+      this.addEventListener('click', (e) => this._click(e));
+      this.addEventListener('pointerdown', (e) => this._down(e));
+      this.addEventListener('pointermove', (e) => this._move(e));
+      this.addEventListener('pointerup', (e) => this._up(e, false));
+      this.addEventListener('pointercancel', (e) => this._up(e, true));
+      this.addEventListener('keydown', (e) => this._key(e));
+    }
+  }
+
+  static getStubConfig() {
+    return { robots: [{ entity: 'vacuum.robot' }] };
+  }
+
+  getGridOptions() {
+    return { rows: 'auto', columns: 'full' };
+  }
+
+  getCardSize() {
+    return 12;
+  }
+
+  connectedCallback() {
+    // "Tra 2 h 02" e la riga dell'adesso avanzano anche senza cambi di stato
+    if (!this._tick) this._tick = setInterval(() => { if (!this._drag) this._render(); }, 30000);
+    this._entra = true;
+    this._daApp = !!window.mgddNavCount;
+    if (this._hass) this._render();
+  }
+
+  disconnectedCallback() {
+    clearInterval(this._tick);
+    this._tick = null;
+    // si rientra sempre dall'elenco
+    this._ed = null;
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    const c = this.config;
+    let sig = (hass.themes && hass.themes.darkMode ? 'D' : 'L');
+    c.robots.forEach((r) => {
+      const v = hass.states[r.entity];
+      const a = (v && v.attributes) || {};
+      const sc = a.shortcuts || {};
+      sig += '|' + (v ? v.state : 'x') + ',' + a.battery + ',' + a.cleaning_progress + ',' +
+        Object.keys(sc).map((k) => k + (sc[k] && sc[k].name) + (sc[k] && sc[k].running ? 1 : 0)).join('');
+    });
+    const p = hass.states[RS_E.prog];
+    sig += '|' + (p ? p.attributes.aggiornato : 'x') + '|' + mgddStatesSig(hass, [RS_E.home].concat(c.persons || []));
+    if (sig === this._sig) return;
+    // il sensore e' cambiato: le modifiche locali in attesa sono arrivate
+    if (p && p.attributes.aggiornato !== this._agg) {
+      this._agg = p.attributes.aggiornato;
+      this._loc = {};
+    }
+    this._sig = sig;
+    if (!this._drag) this._render();
+  }
+
+  _now() {
+    return this._hass && this._hass._ora ? new Date(this._hass._ora) : new Date();
+  }
+
+  _anim() {
+    return !(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
+  }
+
+  _rob() {
+    return this.config.robots.find((r) => r.entity === this._robot) || this.config.robots[0];
+  }
+
+  _robNome(r) {
+    if (r.name) return r.name;
+    const v = this._hass && this._hass.states[r.entity];
+    return (v && v.attributes.friendly_name) || r.entity;
+  }
+
+  // Programmazioni del robot scelto: quelle in attesa di salvataggio, se ci sono.
+  _lista() {
+    if (this._loc[this._robot]) return this._loc[this._robot];
+    return rsDati(this._hass).prog.filter((p) => p.v === this._robot)
+      .slice().sort((a, b) => rsMin(a.ora) - rsMin(b.ora));
+  }
+
+  _inCasa() {
+    const h = this._hass;
+    const nomi = (this.config.persons || []).filter((id) => h.states[id] && h.states[id].state === 'home')
+      .map((id) => h.states[id].attributes.friendly_name || id.split('.')[1]);
+    const z = h.states[RS_E.home];
+    const n = z ? parseInt(z.state, 10) || 0 : nomi.length;
+    return { n: Math.max(n, nomi.length), nomi };
+  }
+
+  // ---------- disegno ----------
+
+  _render() {
+    if (!this._hass || !this.config) return;
+    const dark = !!(this._hass.themes && this._hass.themes.darkMode);
+    const html = '<div class="rsq' + (dark ? ' rs-dark' : '') + '">' + (this._ed ? this._htmlEd() : this._htmlList()) + '</div>';
+    mgddPaint(this, RS_STYLES, html);
+    this._dopo();
+  }
+
+  _pills() {
+    const h = this._hass;
+    const v = h.states[this._robot];
+    const a = (v && v.attributes) || {};
+    const st = v ? v.state : 'unavailable';
+    const P = (c, t) => '<span class="rs-pill rs-p' + c + '"><i></i>' + mgddEsc(t) + '</span>';
+    let out = '';
+    if (st === 'unavailable' || st === 'unknown') out += P('r', 'Non raggiungibile');
+    else if (st === 'cleaning') out += P('p', 'Sta pulendo');
+    else if (st === 'returning') out += P('a', 'Torna in base');
+    else if (st === 'paused') out += P('a', 'In pausa');
+    else if (st === 'error') out += P('r', 'Errore');
+    else if (st === 'docked') out += P('n', 'In base');
+    else out += P('n', st);
+    if (a.battery != null) out += P(a.battery >= 30 ? 'g' : 'a', 'Batteria ' + Math.round(a.battery) + '%');
+    const c = this._inCasa();
+    out += c.n > 0 ? P('a', (c.nomi.length ? c.nomi.join(' e ') : c.n + (c.n === 1 ? ' persona' : ' persone')) + ' in casa') : P('g', 'Casa vuota');
+    return '<div class="rs-pills">' + out + '</div>';
+  }
+
+  _seg(key, opts, cur) {
+    const j = opts.findIndex((o) => o.v === cur);
+    const i = Math.max(0, j);
+    return '<div class="rs-seg" style="--k:' + opts.length + ';--i:' + i + '"><i class="rs-ind"' + (j < 0 ? ' style="opacity:0"' : '') + '></i>' +
+      opts.map((o) => '<button data-seg="' + key + '" data-v="' + mgddEsc(o.v) + '" class="' + (o.v === cur ? 'rs-on' : '') + '">' + mgddEsc(o.l) + '</button>').join('') + '</div>';
+  }
+
+  _hero(lista, R) {
+    const h = this._hass;
+    const now = this._now();
+    const v = h.states[this._robot];
+    const a = (v && v.attributes) || {};
+    const D = rsDati(h);
+    if (v && (v.state === 'cleaning' || v.state === 'paused' || v.state === 'returning')) {
+      const cur = R.find((r) => r.running);
+      const pr = a.cleaning_progress != null ? Math.round(a.cleaning_progress) : null;
+      const tit = v.state === 'returning' ? 'Torna in base' : v.state === 'paused' ? 'In pausa' : 'Sta pulendo';
+      return '<div class="rs-hero"><div class="rs-two"><div><div class="rs-k">' + tit + '</div><div class="rs-bigv">' + (pr != null ? pr + '<small>%</small>' : '—') + '</div></div>' +
+        '<div><div class="rs-k">Routine</div><div class="rs-bigv rs-mid">' + mgddEsc(cur ? cur.n : 'Pulizia') + '</div></div></div>' +
+        (pr != null ? '<div class="rs-tl"><div class="rs-tr"></div><div class="rs-tx" style="width:' + Math.max(2, Math.min(100, pr)) + '%"></div></div>' +
+          '<div class="rs-tls"><span>avanzamento dal robot</span><span><b>' + pr + '%</b></span></div>' : '') + '</div>';
+    }
+    // in attesa che la casa si svuoti
+    const ids = lista.map((p) => p.id);
+    const att = D.attese.find((x) => ids.indexOf(x.id) >= 0 && new Date(x.fino) > now);
+    if (att) {
+      const p = lista.find((x) => x.id === att.id);
+      const r = R.find((x) => x.id === Number(p.r));
+      const c = this._inCasa();
+      const fino = new Date(att.fino);
+      return '<div class="rs-hero rs-wait"><div class="rs-two"><div><div class="rs-k">Aspetta casa vuota</div><div class="rs-bigv">' + this._flap(rsHm(fino.getHours() * 60 + fino.getMinutes())) + '</div></div>' +
+        '<div><div class="rs-k">Al massimo tra</div><div class="rs-bigv" data-cnt="' + Math.round((fino - now) / 60000) + '">' + rsDur((fino - now) / 60000) + '</div></div></div>' +
+        '<div class="rs-meta"><span><b>' + mgddEsc(r ? r.n : p.n || 'Pulizia') + '</b></span><span class="rs-sp"></span><span>delle ' + mgddEsc(p.ora) + '</span></div>' +
+        '<div class="rs-note">' + (c.nomi.length ? '<b>' + mgddEsc(c.nomi.join(' e ')) + '</b> in casa: parte' : 'Parte') + ' appena uscite; se non succede entro le ' + rsHm(fino.getHours() * 60 + fino.getMinutes()) + ' la salta.</div>' +
+        '<div class="rs-hact"><button data-act="now" data-id="' + mgddEsc(p.id) + '"' + (this._conf === 'now' ? ' class="rs-conf"' : '') + '>' + (this._conf === 'now' ? 'Conferma avvio' : 'Avvia ora') + '</button><button data-open="' + mgddEsc(p.id) + '">Modifica</button></div></div>';
+    }
+    const b = rsProssima(lista, D.saltate, D.rinvii, now);
+    if (!b) {
+      return '<div class="rs-hero"><div class="rs-k">Prossima pulizia</div><div class="rs-bigv rs-mid">Nessuna</div>' +
+        '<div class="rs-note">' + (lista.length ? 'Accendi una pulizia qui sotto.' : 'Aggiungi una pulizia qui sotto.') + '</div></div>';
+    }
+    const r = R.find((x) => x.id === Number(b.p.r));
+    const tra = Math.max(0, (b.at - now) / 60000);
+    const g = b.k === 0 ? 'Oggi' : b.k === 1 ? 'Domani' : RS_DF[rsWd(b.at)];
+    const c = this._inCasa();
+    const chi = c.nomi.length ? '<b>' + mgddEsc(c.nomi.join(' e ')) + '</b> in casa' : c.n ? '<b>Qualcuno è in casa</b>' : '';
+    let cond = b.p.casa === 'aspetta' ? (chi ? chi + ': se restate, aspetta che usciate (al massimo 3 ore)' : 'Parte solo a casa vuota, altrimenti aspetta fino a 3 ore')
+      : b.p.casa === 'salta' ? (chi ? chi + ': se restate, la salta' : 'Salta se c’è qualcuno in casa') : 'Parte comunque, anche con voi in casa';
+    if (b.p.oggi) cond += '; non parte se oggi ha già pulito';
+    if (b.tipo === 'rinvio') cond = 'Rimandata di un’ora dalla notifica. ' + cond;
+    return '<div class="rs-hero' + (b.p.casa !== 'parti' && c.n > 0 && b.k === 0 ? ' rs-wait' : '') + '"><div class="rs-two"><div><div class="rs-k">' + g + ' alle</div><div class="rs-bigv">' +
+      this._flap(rsHm(b.at.getHours() * 60 + b.at.getMinutes())) + '</div></div>' +
+      '<div><div class="rs-k">Tra</div><div class="rs-bigv" data-cnt="' + Math.round(tra) + '">' + rsDur(tra) + '</div></div></div>' +
+      '<div class="rs-meta"><span><b>' + mgddEsc(r ? r.n : b.p.n || 'Routine ' + b.p.r) + '</b></span><span class="rs-sp"></span><span>' + rsGiorni(b.p.days) + '</span></div>' +
+      '<div class="rs-note">' + cond + '.</div>' +
+      '<div class="rs-hact">' + (b.tipo === 'avvio' ? '<button data-act="skip" data-k="' + mgddEsc(b.p.id + '@' + b.giorno) + '">Salta questa</button>' : '') +
+      '<button data-open="' + mgddEsc(b.p.id) + '">Modifica</button>' +
+      '<button data-act="now" data-id="' + mgddEsc(b.p.id) + '"' + (this._conf === 'now' ? ' class="rs-conf"' : '') + '>' + (this._conf === 'now' ? 'Conferma avvio' : 'Avvia ora') + '</button></div></div>';
+  }
+
+  _flap(s) {
+    this._flapTxt = s;
+    return '<span class="rs-flap">' + s.split('').map((c) => '<span>' + c + '</span>').join('') + '</span>';
+  }
+
+  _week(lista) {
+    const now = this._now();
+    const oggi = rsWd(now);
+    const nowM = now.getHours() * 60 + now.getMinutes();
+    const A = RS_A;
+    const S = 17 * 60; // 6..23
+    const pc = (m) => (Math.max(0, Math.min(S, m - A)) / S * 100).toFixed(2) + '%';
+    let h = '<div class="rs-c"><div class="rs-lbl">La settimana<small>quando parte, dalle 6 alle 23</small></div><div class="rs-wk">';
+    for (let d = 0; d < 7; d++) {
+      let bl = '';
+      lista.filter((p) => (p.days || []).indexOf(d) >= 0).forEach((p) => {
+        const t = rsMin(p.ora);
+        const past = d < oggi || (d === oggi && t < nowM);
+        bl += '<i class="rs-wb' + (p.on ? '' : ' rs-off') + (past && p.on ? ' rs-past' : '') + '" style="left:' + pc(t) + ';width:' + (RS_SLOT / S * 100).toFixed(2) + '%"></i>';
+      });
+      h += '<span class="rs-d' + (d === oggi ? ' rs-today' : '') + '">' + RS_DN[d] + '</span><div class="rs-trk' + (d === oggi ? ' rs-today' : '') + '"><i class="rs-wn" style="left:' + pc(22 * 60) + ';right:0"></i>' + bl +
+        (d === oggi && nowM >= A && nowM <= A + S ? '<i class="rs-wnow" style="left:' + pc(nowM) + '"></i>' : '') + '</div>';
+    }
+    h += '<div class="rs-wax">' + [9, 12, 15, 18, 21].map((x) => '<span style="left:' + pc(x * 60) + '">' + String(x).padStart(2, '0') + '</span>').join('') + '</div></div></div>';
+    return h;
+  }
+
+  _htmlList() {
+    const rob = this._rob();
+    const lista = this._lista();
+    const R = rsRoutine(this._hass, rob.entity);
+    const D = rsDati(this._hass);
+    let h = '<div class="rs"><div class="rs-bar"><button class="rs-back" data-act="back" aria-label="Torna indietro">' + ldIco('chevron-left') + '</button><h1>Pulizie programmate</h1></div>' +
+      this._pills() +
+      (this.config.robots.length > 1 ? this._seg('robot', this.config.robots.map((r) => ({ v: r.entity, l: this._robNome(r) })), this._robot) : '');
+    if (!D.ok) {
+      return h + '<div class="rs-c"><div class="rs-empty"><b>Manca il sensore delle programmazioni</b>Serve <code>' + RS_E.prog + '</code> dal package robot.</div></div></div>';
+    }
+    h += this._hero(lista, R) + this._week(lista) +
+      '<div class="rs-c"><div class="rs-lbl">Pulizie<small>' + lista.filter((p) => p.on).length + ' attive su ' + lista.length + '</small></div>';
+    if (!lista.length) h += '<div class="rs-empty"><b>Nessuna pulizia programmata</b>Le programmazioni nell’app Dreame vanno spente: d’ora in poi le decide HA.</div>';
+    lista.forEach((p) => {
+      const r = R.find((x) => x.id === Number(p.r));
+      const nome = r ? r.n : (p.n || 'Routine ' + p.r) + ' (non più nell’app)';
+      h += '<div class="rs-sc' + (p.on ? ' rs-on' : '') + '" data-open="' + mgddEsc(p.id) + '" role="button" tabindex="0">' +
+        '<span class="rs-ic2">' + ldIco(r ? r.ic : 'help-circle-outline') + '</span><span class="rs-tm">' + mgddEsc(p.ora) + '</span>' +
+        '<span class="rs-itx"><b>' + mgddEsc(nome) + '</b><span>' + rsGiorni(p.days) + (r ? ' · ' + r.z : '') + '</span></span>' +
+        '<button class="rs-swi" data-sw="' + mgddEsc(p.id) + '" role="switch" aria-checked="' + !!p.on + '" aria-label="Attiva ' + mgddEsc(nome) + '"></button></div>';
+    });
+    h += '<button class="rs-add" data-act="new"' + (R.length ? '' : ' disabled') + '>' + ldIco('plus') + 'Nuova pulizia</button>' +
+      (R.length ? '' : '<div class="rs-note">Il robot non ha routine: creale nell’app Dreame e premi «Ricarica scorciatoie».</div>') + '</div>' +
+      '<div class="rs-note rs-foot">Parte da HA all’ora scelta con la routine dell’app. Le durate compariranno quando ci sarà lo storico delle pulizie.</div></div>';
+    return h;
+  }
+
+  _prossimaEd(t) {
+    const now = this._now();
+    const ed = this._ed;
+    for (let k = 0; k < 8; k++) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + k, Math.floor(t / 60), t % 60);
+      if (d > now && ed.days.indexOf(rsWd(d)) >= 0) return (k === 0 ? 'oggi' : k === 1 ? 'domani' : RS_DL[rsWd(d)]) + ' ' + rsHm(t);
+    }
+    return '—';
+  }
+
+  _htmlEd() {
+    const ed = this._ed;
+    const rob = this._rob();
+    const R = rsRoutine(this._hass, rob.entity);
+    const r = R.find((x) => x.id === ed.r);
+    const pc = (m) => (Math.max(0, Math.min(RS_S, m - RS_A)) / RS_S * 100).toFixed(2) + '%';
+    const condV = [ed.casa === 'parti' ? 'parte comunque' : ed.casa === 'aspetta' ? 'aspetta casa vuota' : 'salta se c’è qualcuno',
+      ed.oggi ? 'una al giorno' : '', ed.avv ? 'avviso prima' : ''].filter(Boolean).join(', ');
+    let tk = '';
+    for (let x = 9; x <= 21; x += 3) tk += '<i class="rs-dtk" style="left:' + pc(x * 60) + '"></i><span class="rs-dtl" style="left:' + pc(x * 60) + '">' + String(x).padStart(2, '0') + '</span>';
+    const preset = ({ '01234': 'feriali', 56: 'weekend', '0123456': 'tutti' })[ed.days.slice().sort((a, b) => a - b).join('')] || '';
+    const busy = this._busy === 'salva';
+    let h = '<div class="rs"><div class="rs-bar"><button class="rs-back" data-act="lista" aria-label="Torna all’elenco">' + ldIco('chevron-left') + '</button><h1>' + (ed.id ? 'Modifica pulizia' : 'Nuova pulizia') + '</h1></div>' +
+      '<div class="rs-pills"><span class="rs-pill rs-pp"><i></i>' + mgddEsc(this._robNome(rob)) + '</span><span class="rs-pill rs-pn"><i></i>' + rsGiorni(ed.days) + ' alle ' + rsHm(ed.t) + '</span></div>' +
+      '<div class="rs-c"><div class="rs-lbl">Cosa<small>le routine dell’app</small></div><div class="rs-rgr">' +
+      R.map((x) => '<button class="rs-rt' + (x.id === ed.r ? ' rs-sel' : '') + '" data-r="' + x.id + '"><span class="rs-ic">' + ldIco(x.ic) + '</span><b>' + mgddEsc(x.n) + '</b><span>' + x.z + '</span></button>').join('') +
+      '</div><div class="rs-note">' + (r ? mgddEsc(r.n) + ': ' + r.z + ' · ' + r.modo + (r.passate > 1 ? ' · ' + r.passate + ' passate' : '') + '.' : 'Scegli una routine.') + '</div></div>' +
+      '<div class="rs-c"><div class="rs-lbl">Giorni<small>' + rsGiorni(ed.days) + '</small></div><div class="rs-days">' +
+      RS_DN.map((d, i) => '<button class="rs-dy' + (ed.days.indexOf(i) >= 0 ? ' rs-on' : '') + '" data-day="' + i + '" aria-pressed="' + (ed.days.indexOf(i) >= 0) + '" aria-label="' + RS_DF[i] + '">' + d + '</button>').join('') + '</div>' +
+      this._seg('preset', [{ v: 'feriali', l: 'Lun–Ven' }, { v: 'weekend', l: 'Weekend' }, { v: 'tutti', l: 'Ogni giorno' }], preset) + '</div>' +
+      '<div class="rs-c"><div class="rs-lbl">Ora<small>trascina l’inizio</small></div><div class="rs-day"><div class="rs-dtr"><i class="rs-dn" style="left:' + pc(22 * 60) + ';right:0"></i></div>' + tk +
+      '<div class="rs-blk" data-blk tabindex="0" role="slider" aria-label="Ora di partenza" aria-valuetext="' + rsHm(ed.t) + '" style="left:' + pc(ed.t) + ';width:' + (RS_SLOT / RS_S * 100).toFixed(2) + '%"></div></div>' +
+      '<div class="rs-big2"><div><span>Parte alle</span><b data-q="s">' + rsHm(ed.t) + '</b></div><div><span>La prossima</span><b data-q="e">' + this._prossimaEd(ed.t) + '</b></div></div>' +
+      '<div class="rs-nudge"><button data-t="-15">−15 min</button><button data-t="15">+15 min</button></div>' +
+      '<button class="rs-exh" data-act="cond" aria-expanded="' + !!this._open + '"><span class="rs-kk">Condizioni</span><span class="rs-v">' + condV + '</span><span class="rs-ar">' + ldIco('chevron-down') + '</span></button>' +
+      (this._open ? '<div class="rs-exb"><div class="rs-o"><div class="rs-lbl">Se qualcuno è in casa</div>' +
+        this._seg('casa', [{ v: 'parti', l: 'Parte' }, { v: 'aspetta', l: 'Aspetta' }, { v: 'salta', l: 'Salta' }], ed.casa) +
+        '<div class="rs-note">' + (ed.casa === 'aspetta' ? 'Aspetta che usciate tutti, al massimo 3 ore; poi la salta e ve lo dice.'
+          : ed.casa === 'salta' ? 'Se all’ora giusta c’è qualcuno, quella pulizia salta.' : 'Parte all’ora giusta, anche con voi in casa.') + '</div></div>' +
+        [{ k: 'oggi', n: 'Una pulizia al giorno', d: 'salta se oggi il robot ha già pulito', ic: 'calendar-check-outline' },
+          { k: 'avv', n: 'Avvisami 10 minuti prima', d: 'notifica con Rimanda 1 h e Salta', ic: 'bell-outline' }]
+          .map((o) => '<button class="rs-it' + (ed[o.k] ? ' rs-on' : '') + '" data-sw2="' + o.k + '" role="switch" aria-checked="' + !!ed[o.k] + '"><span class="rs-ic2">' + ldIco(o.ic) + '</span><span class="rs-itx"><b>' + o.n + '</b><span>' + o.d + '</span></span><span class="rs-swi"></span></button>').join('') + '</div>' : '') +
+      '</div>' +
+      (this._err ? '<div class="rs-err">' + mgddEsc(this._err) + '</div>' : '') +
+      '<div class="rs-sl' + (busy ? ' rs-busy' : '') + '"><span class="rs-slf"></span><div class="rs-slt"><span>' + (busy ? 'Salvataggio…' : 'Scorri per salvare') + '</span></div>' +
+      '<div class="rs-knob" data-knob tabindex="0" role="button" aria-label="Scorri per salvare">' + (busy ? '<span class="rs-spin"></span>' : ldIco('chevron-double-right')) + '</div></div>' +
+      (ed.id ? '<button class="rs-lnk" data-act="del">' + (this._conf === 'del' ? 'Tocca di nuovo per eliminare' : 'Elimina questa pulizia') + '</button>' : '') + '</div>';
+    return h;
+  }
+
+  // animazioni dopo il disegno (Web Animations, come la pagina lavatrice)
+  _dopo() {
+    const anim = this._anim();
+    const ease = 'cubic-bezier(.2,.8,.2,1)';
+    const bounce = 'cubic-bezier(.34,1.56,.64,1)';
+    const root = this.querySelector('.rs');
+    if (!root) return;
+    if (this._entra) {
+      this._entra = false;
+      this._flapPrev = null;
+      if (anim) {
+        root.querySelectorAll(':scope > *').forEach((el, i) => el.animate([{ opacity: 0, transform: 'translateY(14px)' }, { opacity: 1, transform: 'none' }],
+          { duration: 460, delay: Math.min(i, 10) * 45, easing: ease, fill: 'backwards' }));
+        root.querySelectorAll('.rs-wb').forEach((b, i) => b.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: 520, delay: 200 + i * 55, easing: ease, fill: 'backwards' }));
+        root.querySelectorAll('.rs-tx').forEach((x) => x.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: 800, delay: 250, easing: ease, fill: 'backwards' }));
+        const cn = root.querySelector('[data-cnt]');
+        if (cn) {
+          const v = +cn.getAttribute('data-cnt');
+          const t0 = performance.now();
+          const f = (t) => {
+            const k = Math.min(1, (t - t0) / 700);
+            cn.firstChild && (cn.firstChild.data = rsDur(v * (1 - Math.pow(1 - k, 3))));
+            if (k < 1) requestAnimationFrame(f);
+          };
+          requestAnimationFrame(f);
+        }
+      }
+    }
+    // cifre dell'ora che girano quando cambia la prossima pulizia
+    const fl = root.querySelector('.rs-flap');
+    const ft = fl ? fl.textContent : null;
+    if (ft !== this._flapPrev) {
+      if (fl && anim) fl.querySelectorAll('span').forEach((c, i) => c.animate([{ transform: 'rotateX(-90deg)', opacity: 0 }, { transform: 'none', opacity: 1 }], { duration: 420, delay: 300 + i * 45, easing: ease, fill: 'backwards' }));
+      this._flapPrev = ft;
+    }
+    // routine scelta: scatto dell'icona
+    if (this._ed) {
+      if (this._rPrev != null && this._rPrev !== this._ed.r && anim) {
+        const ic = root.querySelector('.rs-rt.rs-sel .rs-ic ha-icon');
+        if (ic) ic.animate([{ transform: 'rotate(-25deg) scale(.6)' }, { transform: 'none' }], { duration: 600, easing: bounce });
+      }
+      this._rPrev = this._ed.r;
+    }
+    if (this._apri && anim) {
+      this._apri = false;
+      const mo = root.querySelector('.rs-exb');
+      if (mo) {
+        mo.animate([{ height: '0px', opacity: 0 }, { height: mo.offsetHeight + 'px', opacity: 1 }], { duration: 420, easing: ease });
+        mo.querySelectorAll('.rs-o,.rs-it').forEach((b, i) => b.animate([{ opacity: 0, transform: 'translateY(-6px)' }, { opacity: 1, transform: 'none' }], { duration: 300, delay: 80 + i * 45, easing: ease, fill: 'backwards' }));
+      }
+    }
+    if (this._flash) {
+      const r = root.querySelector('.rs-sc[data-open="' + this._flash + '"]');
+      if (r && anim) r.animate([{ background: 'var(--rs-pbg)' }, { background: 'transparent' }], { duration: 1400, easing: 'ease-out' });
+      this._flash = null;
+    }
+  }
+
+  // ---------- azioni ----------
+
+  _vai(path) {
+    if (!path) return;
+    history.pushState(null, '', path);
+    const ev = new Event('location-changed', { bubbles: true, composed: true });
+    ev.detail = { replace: false };
+    window.dispatchEvent(ev);
+  }
+
+  _indietro() {
+    if (this._daApp && history.length > 1) history.back();
+    else this._vai(this.config.back);
+  }
+
+  _apriEd(id) {
+    const R = rsRoutine(this._hass, this._robot);
+    const p = id ? this._lista().find((x) => x.id === id) : null;
+    const now = this._now();
+    this._ed = p
+      ? { id: p.id, r: Number(p.r), days: (p.days || []).slice(), t: rsMin(p.ora), on: p.on !== false, casa: p.casa || 'aspetta', oggi: !!p.oggi, avv: !!p.avv }
+      : { id: null, r: R.length ? R[0].id : null, days: [rsWd(now)], t: 15 * 60, on: true, casa: 'aspetta', oggi: true, avv: false };
+    this._open = false;
+    this._conf = null;
+    this._err = null;
+    this._rPrev = null;
+    this._entra = true;
+    this._render();
+    this._suInizio();
+  }
+
+  _suInizio() {
+    try { const s = this.closest('hui-view, hui-panel-view') || document.scrollingElement; if (s && s.scrollTo) s.scrollTo({ top: 0 }); window.scrollTo({ top: 0 }); } catch (e) { /* niente */ }
+  }
+
+  _alLista() {
+    this._ed = null;
+    this._conf = null;
+    this._entra = true;
+    this._render();
+    this._suInizio();
+  }
+
+  // Salva tutte le programmazioni del robot (lo script sostituisce quelle del robot v).
+  _scrivi(lista) {
+    const rob = this._rob();
+    const rn = this._robNome(rob);
+    const R = rsRoutine(this._hass, rob.entity);
+    const pulita = lista.map((p) => {
+      const r = R.find((x) => x.id === Number(p.r));
+      return { id: p.id, r: Number(p.r), n: r ? r.n : p.n || '', rn, days: p.days.slice().sort((a, b) => a - b), ora: p.ora, on: !!p.on, casa: p.casa, oggi: !!p.oggi, avv: !!p.avv };
+    }).sort((a, b) => rsMin(a.ora) - rsMin(b.ora));
+    this._loc[this._robot] = pulita.map((p) => Object.assign({ v: this._robot }, p));
+    return this._hass.callService('script', 'robot_programmazione', { op: 'salva', v: this._robot, lista: pulita });
+  }
+
+  _conferma(k) {
+    this._conf = k;
+    clearTimeout(this._confT);
+    this._confT = setTimeout(() => { this._conf = null; this._render(); }, 4000);
+    this._render();
+  }
+
+  _toast(t) {
+    if (typeof lpToast === 'function') lpToast(t);
+  }
+
+  _salvaEd() {
+    const ed = this._ed;
+    if (!ed || this._busy) return;
+    if (!ed.days.length) { this._err = 'Scegli almeno un giorno.'; this._render(); return; }
+    if (ed.r == null) { this._err = 'Scegli una routine.'; this._render(); return; }
+    this._err = null;
+    this._busy = 'salva';
+    this._render();
+    const lista = this._lista().map((p) => Object.assign({}, p));
+    const nuovo = { id: ed.id || 'p' + Date.now().toString(36), r: ed.r, days: ed.days.slice(), ora: rsHm(ed.t), on: ed.id ? ed.on : true, casa: ed.casa, oggi: ed.oggi, avv: ed.avv };
+    const i = lista.findIndex((p) => p.id === ed.id);
+    if (i >= 0) lista[i] = nuovo; else lista.push(nuovo);
+    const R = rsRoutine(this._hass, this._robot);
+    const nome = (R.find((x) => x.id === ed.r) || {}).n || 'Pulizia';
+    const t0 = Date.now();
+    this._scrivi(lista).then(() => {
+      setTimeout(() => {
+        this._busy = null;
+        this._flash = nuovo.id;
+        this._toast('Salvata: ' + nome + ', ' + rsGiorni(nuovo.days) + ' alle ' + nuovo.ora);
+        this._alLista();
+      }, Math.max(0, 650 - (Date.now() - t0)));
+    }).catch((e) => {
+      this._busy = null;
+      delete this._loc[this._robot];
+      this._err = 'Salvataggio non riuscito: ' + ((e && e.message) || 'errore');
+      this._render();
+    });
+  }
+
+  _click(e) {
+    const t = e.target && e.target.closest ? e.target.closest('button,[data-open]') : null;
+    if (!t || !this.contains(t) || t.disabled) return;
+    const d = t.dataset;
+    const anim = this._anim();
+    // elenco
+    if (d.sw != null) {
+      e.stopPropagation();
+      const lista = this._lista().map((p) => Object.assign({}, p));
+      const p = lista.find((x) => x.id === d.sw);
+      if (!p) return;
+      p.on = !p.on;
+      t.parentElement.classList.toggle('rs-on', p.on);
+      t.setAttribute('aria-checked', p.on);
+      this._scrivi(lista).catch(() => { delete this._loc[this._robot]; this._toast('Non sono riuscito a salvare'); this._render(); });
+      setTimeout(() => this._render(), 380);
+      return;
+    }
+    if (d.seg === 'robot') {
+      if (d.v === this._robot) return;
+      this._setSeg(t);
+      setTimeout(() => { this._robot = d.v; this._conf = null; this._entra = true; this._render(); }, 380);
+      return;
+    }
+    if (d.open != null && !this._ed) { this._apriEd(d.open); return; }
+    if (d.act === 'back') { this._indietro(); return; }
+    if (d.act === 'new') { this._apriEd(null); return; }
+    if (d.act === 'skip') {
+      this._hass.callService('script', 'robot_programmazione', { op: 'salta', chiave: d.k })
+        .then(() => this._toast('Saltata questa volta: le prossime restano in programma'))
+        .catch(() => this._toast('Non sono riuscito a saltarla'));
+      return;
+    }
+    if (d.act === 'now') {
+      if (this._conf !== 'now') { this._conferma('now'); return; }
+      this._conf = null;
+      clearTimeout(this._confT);
+      this._render();
+      this._toast('Avvio della pulizia…');
+      this._hass.callService('script', 'robot_programmazione_avvia', { id: d.id, forza: true })
+        .catch((err) => this._toast('Avvio non riuscito: ' + ((err && err.message) || 'errore')));
+      return;
+    }
+    // editor
+    const ed = this._ed;
+    if (!ed) return;
+    if (d.act === 'lista') { this._alLista(); return; }
+    if (d.r != null) { ed.r = Number(d.r); this._err = null; this._render(); return; }
+    if (d.day != null) {
+      const i = +d.day;
+      const k = ed.days.indexOf(i);
+      if (k >= 0) ed.days.splice(k, 1); else ed.days.push(i);
+      if (anim) t.animate([{ transform: 'scale(.82)' }, { transform: 'none' }], { duration: 420, easing: 'cubic-bezier(.34,1.56,.64,1)' });
+      this._err = null;
+      this._render();
+      return;
+    }
+    if (d.seg === 'preset') { ed.days = { feriali: [0, 1, 2, 3, 4], weekend: [5, 6], tutti: [0, 1, 2, 3, 4, 5, 6] }[d.v]; this._err = null; this._render(); return; }
+    if (d.seg === 'casa') { ed.casa = d.v; this._render(); return; }
+    if (d.sw2) { ed[d.sw2] = !ed[d.sw2]; this._render(); return; }
+    if (d.t) { ed.t = Math.max(RS_A, Math.min(RS_MAX, ed.t + Number(d.t))); this._render(); return; }
+    if (d.act === 'cond') { this._open = !this._open; this._apri = this._open; this._render(); return; }
+    if (d.act === 'del') {
+      if (this._conf !== 'del') { this._conferma('del'); return; }
+      this._conf = null;
+      clearTimeout(this._confT);
+      const lista = this._lista().filter((p) => p.id !== ed.id);
+      this._scrivi(lista).then(() => this._toast('Pulizia eliminata')).catch(() => { delete this._loc[this._robot]; this._toast('Non sono riuscito a eliminarla'); this._render(); });
+      this._alLista();
+    }
+  }
+
+  // la pillola del segmento scivola prima che la pagina cambi
+  _setSeg(btn) {
+    const sg = btn.parentElement;
+    const bs = Array.from(sg.querySelectorAll('button'));
+    bs.forEach((b) => b.classList.toggle('rs-on', b === btn));
+    sg.style.setProperty('--i', bs.indexOf(btn));
+    const ind = sg.querySelector('.rs-ind');
+    if (ind) ind.style.opacity = '';
+  }
+
+  _key(e) {
+    const t = e.target;
+    if (!t || !t.matches) return;
+    if ((e.key === 'Enter' || e.key === ' ') && t.matches('[data-knob]')) { e.preventDefault(); this._salvaEd(); return; }
+    if ((e.key === 'Enter' || e.key === ' ') && t.matches('.rs-sc[data-open]')) { e.preventDefault(); this._apriEd(t.getAttribute('data-open')); return; }
+    if (t.matches('[data-blk]') && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && this._ed) {
+      e.preventDefault();
+      this._ed.t = Math.max(RS_A, Math.min(RS_MAX, this._ed.t + (e.key === 'ArrowLeft' ? -15 : 15)));
+      this._render();
+    }
+  }
+
+  // trascinamento del blocco dell'ora e dello scorrimento, come nella pagina lavatrice
+  _down(e) {
+    if (!this._ed) return;
+    const bl = e.target.closest && e.target.closest('[data-blk]');
+    if (bl) {
+      const day = bl.parentElement;
+      e.preventDefault();
+      try { day.setPointerCapture(e.pointerId); } catch (x) { /* niente */ }
+      bl.classList.add('rs-grab');
+      this._drag = { day, bl, x0: e.clientX, l0: bl.offsetLeft, W: day.clientWidth, t: this._ed.t };
+      return;
+    }
+    const k = e.target.closest && e.target.closest('[data-knob]');
+    if (!k || this._busy) return;
+    e.preventDefault();
+    try { k.setPointerCapture(e.pointerId); } catch (x) { /* niente */ }
+    const sl = k.parentElement;
+    const f = sl.querySelector('.rs-slf');
+    f.style.transition = 'none';
+    this._drag = { k, f, sl, x0: e.clientX, x: 0, max: sl.clientWidth - k.offsetWidth - 8 };
+  }
+
+  _move(e) {
+    const d = this._drag;
+    if (!d) return;
+    if (d.day) {
+      const maxL = d.W * (RS_MAX - RS_A) / RS_S;
+      const l = Math.max(0, Math.min(maxL, d.l0 + e.clientX - d.x0));
+      const t = RS_A + Math.round(l / d.W * RS_S / 15) * 15;
+      d.bl.style.left = l + 'px';
+      if (t !== d.t) {
+        d.t = t;
+        const s = this.querySelector('[data-q=s]');
+        const en = this.querySelector('[data-q=e]');
+        if (s) s.textContent = rsHm(t);
+        if (en) en.textContent = this._prossimaEd(t);
+      }
+      return;
+    }
+    d.x = Math.max(0, Math.min(d.max, e.clientX - d.x0));
+    d.k.style.transform = 'translateX(' + d.x + 'px)';
+    d.f.style.width = (d.x + d.k.offsetWidth + 4) + 'px';
+  }
+
+  _up(e, annulla) {
+    const d = this._drag;
+    if (!d) return;
+    this._drag = null;
+    if (d.day) {
+      d.bl.classList.remove('rs-grab');
+      if (!annulla) this._ed.t = Math.min(RS_MAX, d.t);
+      d.bl.style.left = ((this._ed.t - RS_A) / RS_S * 100).toFixed(2) + '%';
+      this._render();
+      return;
+    }
+    d.f.style.transition = '';
+    if (!annulla && d.x >= d.max * 0.85) {
+      d.k.style.transform = '';
+      d.f.style.width = '';
+      this._salvaEd();
+      return;
+    }
+    if (d.x > 0 && this._anim()) {
+      const bounce = 'cubic-bezier(.34,1.56,.64,1)';
+      d.k.animate([{ transform: 'translateX(' + d.x + 'px)' }, { transform: 'none' }], { duration: 450, easing: bounce });
+      d.f.animate([{ width: d.f.style.width }, { width: (d.k.offsetWidth + 4) + 'px' }], { duration: 450, easing: bounce });
+    }
+    d.k.style.transform = '';
+    d.f.style.width = '';
+  }
+}
+
+const RS_STYLES = '<style>' +
+  '.rsq{--rs-t1:var(--primary-text-color,#1c1c1e);--rs-t2:var(--secondary-text-color,#6b6f76);--rs-t3:#9a9ca2;--rs-div:var(--divider-color,rgba(0,0,0,.08));' +
+  '--rs-bg:var(--ha-card-background,var(--card-background-color,#fff));' +
+  '--rs-g:#1D9E75;--rs-g2:#0E9B6C;--rs-gbg:#1D9E751f;--rs-a:#EF9F27;--rs-a2:#BA7517;--rs-abg:#EF9F2729;--rs-r:#E24B4A;--rs-r2:#B93C3C;--rs-rbg:#E24B4A1c;' +
+  '--rs-p:#0B8793;--rs-p2:#08727C;--rs-pbg:#0B87931c;--rs-pbd:#0B879375;--rs-q:#3B82D6;--rs-n:rgba(127,127,127,.1);--rs-night:rgba(40,90,140,.12);' +
+  '--rs-glass:linear-gradient(140deg,rgba(11,135,147,.15),rgba(59,130,214,.06) 70%);' +
+  'font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:var(--rs-t1);font-variant-numeric:tabular-nums;}' +
+  '.rsq.rs-dark{--rs-g2:#3CC79A;--rs-a2:#F2B45A;--rs-r2:#F07572;--rs-t3:#6d6d73;--rs-n:rgba(255,255,255,.07);--rs-p:#14A3AF;--rs-p2:#6FD3DB;--rs-pbg:#14A3AF33;--rs-pbd:#3FC2CC8c;--rs-q:#5B9BE8;--rs-night:rgba(60,110,170,.2);' +
+  '--rs-glass:linear-gradient(140deg,rgba(20,163,175,.26),rgba(91,155,232,.08) 70%);}' +
+  '.rsq *{box-sizing:border-box;min-width:0;}' +
+  '.rsq button{font-family:inherit;color:inherit;-webkit-tap-highlight-color:transparent;}' +
+  '.rsq button:focus-visible,.rsq [tabindex]:focus-visible{outline:2px solid var(--rs-p);outline-offset:2px;}' +
+  '.rsq ha-icon{--mdc-icon-size:20px;width:20px;height:20px;display:inline-flex;flex:none;}' +
+  '.rsq .rs{max-width:600px;margin:0 auto;padding:12px;display:flex;flex-direction:column;gap:10px;}' +
+  '.rsq .rs-bar{display:flex;align-items:center;gap:10px;}' +
+  '.rsq .rs-back{width:34px;height:34px;border-radius:10px;border:0;background:var(--rs-n);display:grid;place-items:center;cursor:pointer;padding:0;}' +
+  '.rsq .rs-bar h1{font-size:20px;font-weight:700;letter-spacing:-.4px;margin:0;}' +
+  '.rsq .rs-pills{display:flex;gap:5px;flex-wrap:wrap;}' +
+  '.rsq .rs-pill{display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:650;border-radius:20px;padding:3px 9px;white-space:nowrap;}' +
+  '.rsq .rs-pill i{width:6px;height:6px;border-radius:50%;background:currentColor;}' +
+  '.rsq .rs-pg{color:var(--rs-g2);background:var(--rs-gbg);}.rsq .rs-pn{color:var(--rs-t2);background:var(--rs-n);}.rsq .rs-pp{color:var(--rs-p2);background:var(--rs-pbg);}' +
+  '.rsq .rs-pa{color:var(--rs-a2);background:var(--rs-abg);}.rsq .rs-pr{color:var(--rs-r2);background:var(--rs-rbg);}' +
+  '.rsq .rs-c{background:var(--rs-bg);border:1px solid var(--rs-div);border-radius:16px;padding:11px 12px;}' +
+  '.rsq .rs-lbl{font-size:10.5px;font-weight:650;color:var(--rs-t2);text-transform:uppercase;letter-spacing:.05em;margin-bottom:8px;display:flex;justify-content:space-between;gap:8px;align-items:baseline;}' +
+  '.rsq .rs-lbl small{text-transform:none;letter-spacing:0;font-weight:500;font-size:11.5px;color:var(--rs-t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+  '.rsq .rs-seg{position:relative;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:3px;padding:3px;border-radius:12px;background:var(--rs-n);}' +
+  '.rsq .rs-seg button{position:relative;z-index:1;height:34px;border:0;background:none;border-radius:9px;padding:0 4px;font-size:13px;font-weight:600;color:var(--rs-t2);cursor:pointer;transition:color .25s;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+  '.rsq .rs-seg button.rs-on{color:var(--rs-t1);}' +
+  '.rsq .rs-ind{position:absolute;top:3px;bottom:3px;border-radius:9px;background:var(--rs-pbg);box-shadow:inset 0 0 0 1px var(--rs-pbd);' +
+  '--w:calc((100% - 6px - (var(--k) - 1) * 3px) / var(--k));width:var(--w);left:calc(3px + var(--i) * (var(--w) + 3px));transition:left .42s cubic-bezier(.34,1.4,.64,1),opacity .2s;}' +
+  // riepilogo
+  '.rsq .rs-hero{border-radius:18px;padding:13px 13px 12px;background:var(--rs-glass),var(--rs-bg);border:1px solid var(--rs-div);}' +
+  '.rsq .rs-hero.rs-wait{background:linear-gradient(140deg,rgba(239,159,39,.18),rgba(239,159,39,.03) 70%),var(--rs-bg);}' +
+  '.rsq .rs-two{display:grid;grid-template-columns:1.2fr 1fr;gap:10px;}' +
+  '.rsq .rs-two>div+div{border-left:1px solid var(--rs-div);padding-left:12px;}' +
+  '.rsq .rs-k{font-size:10.5px;font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--rs-t2);}' +
+  '.rsq .rs-bigv{font-size:36px;font-weight:800;letter-spacing:-1.3px;line-height:1.12;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+  '.rsq .rs-bigv.rs-mid{font-size:22px;letter-spacing:-.4px;margin-top:8px;}' +
+  '.rsq .rs-bigv small{font-size:15px;letter-spacing:0;font-weight:650;color:var(--rs-t2);margin-left:3px;}' +
+  '.rsq .rs-flap{display:inline-flex;perspective:300px;}.rsq .rs-flap span{display:inline-block;transform-origin:50% 60%;}' +
+  '.rsq .rs-meta{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--rs-t2);margin-top:10px;padding:7px 9px;border-radius:10px;background:var(--rs-n);}' +
+  '.rsq .rs-meta b{color:var(--rs-t1);}.rsq .rs-meta .rs-sp{flex:1;}' +
+  '.rsq .rs-tl{position:relative;height:8px;margin:12px 2px 0;}' +
+  '.rsq .rs-tr{position:absolute;inset:0;border-radius:4px;background:var(--rs-n);}' +
+  '.rsq .rs-tx{position:absolute;left:0;top:0;bottom:0;border-radius:4px;background:linear-gradient(90deg,var(--rs-p),var(--rs-q));transform-origin:left;}' +
+  '.rsq .rs-tls{display:flex;justify-content:space-between;font-size:10.5px;color:var(--rs-t2);margin:6px 2px 0;}.rsq .rs-tls b{color:var(--rs-t1);}' +
+  '.rsq .rs-hact{display:flex;gap:6px;margin-top:10px;}' +
+  '.rsq .rs-hact button{flex:1;height:34px;border-radius:10px;border:1px solid var(--rs-div);background:var(--rs-n);font-weight:650;font-size:12.5px;cursor:pointer;transition:background .25s,color .25s;}' +
+  '.rsq .rs-hact button.rs-conf{background:var(--rs-p);border-color:var(--rs-p);color:#fff;}' +
+  // settimana
+  '.rsq .rs-wk{display:grid;grid-template-columns:22px minmax(0,1fr);gap:5px 6px;align-items:center;}' +
+  '.rsq .rs-d{font-size:11px;font-weight:650;color:var(--rs-t3);text-align:center;}.rsq .rs-d.rs-today{color:var(--rs-p2);}' +
+  '.rsq .rs-trk{position:relative;height:18px;border-radius:6px;background:var(--rs-n);overflow:hidden;}' +
+  '.rsq .rs-trk.rs-today{box-shadow:inset 0 0 0 1px var(--rs-pbd);}' +
+  '.rsq .rs-wn{position:absolute;top:0;bottom:0;background:var(--rs-night);}' +
+  '.rsq .rs-wb{position:absolute;top:3px;bottom:3px;min-width:6px;border-radius:4px;background:linear-gradient(90deg,var(--rs-p),var(--rs-q));transform-origin:left;}' +
+  '.rsq .rs-wb.rs-off{background:none;border:1px dashed var(--rs-pbd);}.rsq .rs-wb.rs-past{opacity:.35;}' +
+  '.rsq .rs-wnow{position:absolute;top:-2px;bottom:-2px;width:2px;border-radius:1px;background:var(--rs-g);}' +
+  '.rsq .rs-wax{grid-column:2;position:relative;height:13px;}' +
+  '.rsq .rs-wax span{position:absolute;font-size:10px;color:var(--rs-t3);transform:translateX(-50%);}' +
+  // elenco
+  '.rsq .rs-sc{width:100%;display:flex;align-items:center;gap:10px;border-top:1px solid var(--rs-div);padding:9px 0;cursor:pointer;}' +
+  '.rsq .rs-lbl+.rs-sc,.rsq .rs-lbl+.rs-empty+.rs-sc{border-top:0;}' +
+  '.rsq .rs-ic2{flex:none;display:grid;place-items:center;width:34px;height:34px;border-radius:10px;background:rgba(127,127,127,.13);color:var(--rs-t2);transition:background .25s,color .25s;}' +
+  '.rsq .rs-sc.rs-on .rs-ic2{background:var(--rs-p);color:#fff;}' +
+  '.rsq .rs-itx{flex:1;min-width:0;}.rsq .rs-itx b{display:block;font-size:13.5px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+  '.rsq .rs-itx span{display:block;font-size:11.5px;color:var(--rs-t2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+  '.rsq .rs-tm{font-size:17px;font-weight:750;letter-spacing:-.4px;margin-right:4px;}' +
+  '.rsq .rs-sc:not(.rs-on) .rs-tm,.rsq .rs-sc:not(.rs-on) .rs-itx b{color:var(--rs-t3);}' +
+  '.rsq .rs-swi{flex:none;width:44px;height:26px;border-radius:13px;background:var(--rs-n);border:1px solid var(--rs-div);position:relative;padding:0;cursor:pointer;transition:background .25s,border-color .25s;}' +
+  '.rsq .rs-swi::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:var(--rs-t2);transition:left .35s cubic-bezier(.34,1.56,.64,1),background .25s;}' +
+  '.rsq .rs-on>.rs-swi{background:var(--rs-pbg);border-color:var(--rs-pbd);}.rsq .rs-on>.rs-swi::after{left:21px;background:var(--rs-p);}' +
+  '.rsq .rs-add{width:100%;height:40px;margin-top:6px;border:1px dashed var(--rs-pbd);background:none;border-radius:11px;font-weight:650;font-size:13px;color:var(--rs-p2);display:flex;align-items:center;justify-content:center;gap:5px;cursor:pointer;}' +
+  '.rsq .rs-add:disabled{opacity:.5;cursor:default;}.rsq .rs-add ha-icon{--mdc-icon-size:16px;width:16px;height:16px;}' +
+  '.rsq .rs-empty{text-align:center;padding:14px 6px 6px;font-size:13px;color:var(--rs-t2);line-height:1.45;}.rsq .rs-empty b{display:block;color:var(--rs-t1);font-size:14px;margin-bottom:2px;}' +
+  '.rsq .rs-note{font-size:11.8px;color:var(--rs-t2);line-height:1.4;margin-top:7px;}.rsq .rs-note b{color:var(--rs-t1);}' +
+  '.rsq .rs-foot{margin:0 4px;}' +
+  // editor
+  '.rsq .rs-rgr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;}' +
+  '.rsq .rs-rt{border:1px solid var(--rs-div);background:var(--rs-n);border-radius:12px;padding:8px 4px 7px;text-align:center;cursor:pointer;transition:background .25s,border-color .25s;}' +
+  '.rsq .rs-rt.rs-sel{background:var(--rs-pbg);border-color:var(--rs-pbd);box-shadow:inset 0 0 0 1px var(--rs-pbd);}' +
+  '.rsq .rs-rt .rs-ic{display:flex;align-items:center;justify-content:center;width:30px;height:30px;margin:0 auto 4px;border-radius:9px;background:rgba(127,127,127,.12);color:var(--rs-t2);transition:background .25s,color .25s;}' +
+  '.rsq .rs-rt .rs-ic ha-icon{--mdc-icon-size:18px;width:18px;height:18px;}' +
+  '.rsq .rs-rt.rs-sel .rs-ic{background:var(--rs-p);color:#fff;}' +
+  '.rsq .rs-rt b{font-size:12px;font-weight:650;line-height:1.2;min-height:29px;display:flex;align-items:center;justify-content:center;}' +
+  '.rsq .rs-rt>span:last-child{display:block;font-size:10.5px;color:var(--rs-t2);white-space:nowrap;}' +
+  '.rsq .rs-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;margin-bottom:8px;}' +
+  '.rsq .rs-dy{height:40px;border-radius:12px;border:1px solid var(--rs-div);background:var(--rs-n);font-size:13px;font-weight:650;color:var(--rs-t2);cursor:pointer;transition:background .25s,color .25s,border-color .25s;}' +
+  '.rsq .rs-dy.rs-on{background:var(--rs-p);border-color:var(--rs-p);color:#fff;}' +
+  '.rsq .rs-day{position:relative;height:56px;margin:0 0 2px;user-select:none;-webkit-user-select:none;}' +
+  '.rsq .rs-dtr{position:absolute;left:0;right:0;top:5px;height:32px;border-radius:9px;background:var(--rs-n);overflow:hidden;}' +
+  '.rsq .rs-dn{position:absolute;top:0;bottom:0;background:var(--rs-night);}' +
+  '.rsq .rs-dtk{position:absolute;top:5px;height:32px;width:1px;background:var(--rs-div);}' +
+  '.rsq .rs-dtl{position:absolute;top:41px;font-size:10px;color:var(--rs-t3);transform:translateX(-50%);}' +
+  '.rsq .rs-blk{position:absolute;top:5px;height:32px;min-width:18px;border-radius:9px;background:linear-gradient(90deg,var(--rs-p),var(--rs-q));box-shadow:0 4px 14px rgba(11,135,147,.35);cursor:grab;touch-action:none;transition:left .45s cubic-bezier(.34,1.4,.64,1),transform .15s;}' +
+  '.rsq .rs-blk::before,.rsq .rs-blk::after{content:"";position:absolute;top:9px;bottom:9px;width:3px;border-radius:2px;background:rgba(255,255,255,.6);}' +
+  '.rsq .rs-blk::before{left:6px;}.rsq .rs-blk::after{right:6px;}' +
+  '.rsq .rs-blk.rs-grab{transition:transform .15s;transform:scaleY(1.12);cursor:grabbing;}' +
+  '.rsq .rs-big2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:4px;}' +
+  '.rsq .rs-big2 div{background:var(--rs-n);border-radius:11px;padding:7px 9px;}' +
+  '.rsq .rs-big2 span{display:block;font-size:10.5px;color:var(--rs-t2);font-weight:600;white-space:nowrap;}' +
+  '.rsq .rs-big2 b{display:block;font-size:19px;font-weight:750;letter-spacing:-.5px;white-space:nowrap;}' +
+  '.rsq .rs-nudge{display:flex;gap:5px;margin-top:8px;}' +
+  '.rsq .rs-nudge button{flex:1;height:34px;border-radius:10px;border:1px solid var(--rs-div);background:var(--rs-n);font-weight:650;font-size:12.5px;cursor:pointer;}' +
+  '.rsq .rs-exh{display:flex;align-items:center;gap:8px;border:0;border-top:1px solid var(--rs-div);background:none;margin:10px -12px 0;padding:11px 12px 0;width:calc(100% + 24px);cursor:pointer;text-align:left;}' +
+  '.rsq .rs-kk{flex:none;font-size:10.5px;font-weight:650;color:var(--rs-t2);text-transform:uppercase;letter-spacing:.05em;}' +
+  '.rsq .rs-v{margin-left:auto;font-size:11.5px;color:var(--rs-p2);font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+  '.rsq .rs-ar{flex:none;width:26px;height:26px;border-radius:8px;background:var(--rs-n);display:grid;place-items:center;color:var(--rs-t2);transition:transform .35s cubic-bezier(.34,1.4,.64,1),background .25s;}' +
+  '.rsq .rs-exh[aria-expanded=true] .rs-ar{transform:rotate(180deg);background:var(--rs-pbg);color:var(--rs-p2);}' +
+  '.rsq .rs-exb{overflow:hidden;}.rsq .rs-o{padding-top:10px;}.rsq .rs-o .rs-lbl{margin-bottom:6px;}' +
+  '.rsq .rs-it{width:100%;display:flex;align-items:center;gap:10px;border:0;border-top:1px solid var(--rs-div);background:none;padding:9px 0;text-align:left;cursor:pointer;margin-top:10px;}' +
+  '.rsq .rs-it+.rs-it{margin-top:0;}' +
+  '.rsq .rs-it .rs-ic2{width:30px;height:30px;border-radius:9px;}.rsq .rs-it .rs-ic2 ha-icon{--mdc-icon-size:16px;width:16px;height:16px;}' +
+  '.rsq .rs-it.rs-on .rs-ic2{background:var(--rs-pbg);color:var(--rs-p2);}' +
+  '.rsq .rs-it .rs-swi{pointer-events:none;}' +
+  '.rsq .rs-err{font-size:12.5px;color:var(--rs-r2);background:var(--rs-rbg);border-radius:10px;padding:8px 10px;}' +
+  '.rsq .rs-sl{position:relative;height:52px;border-radius:16px;background:var(--rs-n);border:1px solid var(--rs-div);overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;}' +
+  '.rsq .rs-slf{position:absolute;left:0;top:0;bottom:0;width:52px;border-radius:16px;background:linear-gradient(90deg,var(--rs-pbg),var(--rs-p));transition:width .35s cubic-bezier(.2,.8,.2,1);}' +
+  '.rsq .rs-slt{position:absolute;inset:0;display:grid;place-items:center;font-size:13.5px;font-weight:650;padding:0 12px 0 60px;text-align:center;}' +
+  '.rsq .rs-slt span{background:linear-gradient(90deg,var(--rs-t2) 0%,var(--rs-t1) 50%,var(--rs-t2) 100%);background-size:200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:rs-shim 2.6s linear infinite;}' +
+  '@keyframes rs-shim{from{background-position:200% 0}to{background-position:-200% 0}}' +
+  '.rsq .rs-knob{position:absolute;left:4px;top:3px;width:44px;height:44px;border-radius:13px;background:var(--rs-p);color:#fff;display:grid;place-items:center;box-shadow:0 4px 14px rgba(11,135,147,.35);cursor:grab;touch-action:none;}' +
+  '.rsq .rs-busy .rs-slf{width:100%;}.rsq .rs-busy .rs-knob{left:calc(100% - 48px);cursor:default;transition:left .35s cubic-bezier(.2,.8,.2,1);}' +
+  '.rsq .rs-busy .rs-slt{padding:0 60px 0 12px;}.rsq .rs-busy .rs-slt span{color:#fff;background:none;animation:none;}' +
+  '.rsq .rs-spin{width:18px;height:18px;border:2.5px solid currentColor;border-right-color:transparent;border-radius:50%;animation:rs-sp .8s linear infinite;}' +
+  '@keyframes rs-sp{to{transform:rotate(360deg)}}' +
+  '.rsq .rs-lnk{border:0;background:none;color:var(--rs-r2);font-weight:650;font-size:13px;cursor:pointer;padding:8px;align-self:center;}' +
+  '.rsq code{font-size:12px;background:var(--rs-n);padding:1px 4px;border-radius:4px;}' +
+  '@media (prefers-reduced-motion: reduce){.rsq .rs-slt span,.rsq .rs-spin{animation:none;}.rsq .rs-slt span{color:var(--rs-t1);background:none;}.rsq .rs-ind,.rsq .rs-blk,.rsq .rs-swi::after,.rsq .rs-ar{transition:none;}}' +
+  '</style>';
+
+customElements.define('casa-mgdd-robot-schedule-card', RobotScheduleCard);
+window.customCards.push({
+  type: 'casa-mgdd-robot-schedule-card',
+  name: 'Casa MGDD Pulizie programmate robot',
+  description: 'Programma le pulizie dei robot Dreame da HA: routine dell’app, giorni, ora, condizioni (casa vuota, una al giorno, avviso). Usa sensor.robot_programmazioni e script.robot_programmazione del package robot. Per una vista panel.',
 });
