@@ -31,6 +31,11 @@
   <button data-rob="cleaning">sta pulendo</button>
   <button data-rob="unavailable">scollegato</button>
   <span>|</span>
+  <span>Porta camera:</span>
+  <button data-porta="none">sensore assente</button>
+  <button data-porta="on">aperta</button>
+  <button data-porta="off">chiusa</button>
+  <span>|</span>
   <button id="attesa">Metti in attesa la prima</button>
   <button id="vuoto">Svuota</button>
   <button id="dark">Chiaro / scuro</button>
@@ -68,13 +73,14 @@
   const now = new Date();
   const wd = (now.getDay() + 6) % 7;
   let prog = [
+    { id: 'a5', v: AQ, r: 37, n: 'Aspira Camera + Bagno', rn: 'Aqua20 Ultra', days: [0, 1, 2, 3, 4], ora: '06:00', fino: '14:00', on: true, casa: 'aspetta', oggi: true, avv: false, porta: true, sens: '' },
     { id: 'a1', v: AQ, r: 35, n: 'Aspira tutta la casa', rn: 'Aqua20 Ultra', days: [1, 2, 4], ora: '14:00', on: true, casa: 'aspetta', oggi: true, avv: true },
     { id: 'a2', v: AQ, r: 32, n: 'Aspira + Lava', rn: 'Aqua20 Ultra', days: [5], ora: '14:00', on: true, casa: 'aspetta', oggi: false, avv: false },
     { id: 'a3', v: AQ, r: 34, n: 'Aspira Zona Giorno', rn: 'Aqua20 Ultra', days: [0, wd], ora: '20:15', on: true, casa: 'parti', oggi: false, avv: false },
     { id: 'a4', v: AQ, r: 33, n: 'Aspira + Lava Approfondita', rn: 'Aqua20 Ultra', days: [6], ora: '13:30', on: false, casa: 'salta', oggi: false, avv: false },
   ];
   let saltate = [], attese = [], rinvii = [];
-  let casa = 0, rob = 'docked', dark = false;
+  let casa = 0, rob = 'docked', dark = false, porta = 'none';
   const log = (t) => { document.getElementById('log').textContent = new Date().toLocaleTimeString() + '  ' + t + '\n' + document.getElementById('log').textContent; };
   function states() {
     const st = {};
@@ -82,6 +88,8 @@
       shortcuts: Object.fromEntries(Object.entries(SC_AQ).map(([k, v]) => [k, Object.assign({}, v, { running: rob === 'cleaning' && k === '35' })])) } };
     st[L20] = { state: 'docked', attributes: { friendly_name: 'DreameBot L20', battery: 100, shortcuts: SC_L20 } };
     st['sensor.robot_programmazioni'] = { state: String(prog.filter((p) => p.on).length), attributes: { programmazioni: prog, saltate, attese, rinvii, aggiornato: new Date().toISOString() + Math.random() } };
+    if (porta !== 'none') st['binary_sensor.porta_camera_contact'] = { state: porta, attributes: { friendly_name: 'Porta interna Camera', device_class: 'door' } };
+    st['binary_sensor.porta_ingresso'] = { state: 'off', attributes: { friendly_name: 'Porta Ingresso', device_class: 'door' } };
     st['zone.home'] = { state: String(casa), attributes: {} };
     st['person.mattia'] = { state: casa ? 'home' : 'not_home', attributes: { friendly_name: 'Mattia' } };
     st['person.deborah'] = { state: 'not_home', attributes: { friendly_name: 'Deborah' } };
@@ -110,6 +118,7 @@
   push();
   document.querySelectorAll('[data-casa]').forEach((b) => b.addEventListener('click', () => { casa = +b.dataset.casa; push(); }));
   document.querySelectorAll('[data-rob]').forEach((b) => b.addEventListener('click', () => { rob = b.dataset.rob; push(); }));
+  document.querySelectorAll('[data-porta]').forEach((b) => b.addEventListener('click', () => { porta = b.dataset.porta; push(); }));
   document.getElementById('attesa').addEventListener('click', () => { attese = [{ id: 'a1', fino: new Date(Date.now() + 150 * 60000).toISOString() }]; push(); });
   document.getElementById('vuoto').addEventListener('click', () => { prog = []; attese = []; push(); });
   document.getElementById('dark').addEventListener('click', () => { dark = !dark; document.body.className = dark ? 'dark' : 'light'; push(); });

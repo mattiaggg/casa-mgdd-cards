@@ -14,7 +14,7 @@
  * casa-mgdd-purifier-tile-card, casa-mgdd-temperature-card,
  * casa-mgdd-robot-schedule-card.
  *
- * Version: 1.122.0
+ * Version: 1.123.0
  */
 
 // Inter, chiesto una volta sola per pagina.
@@ -20888,7 +20888,8 @@ window.customCards.push({
 // docs/mockup-robot-programmazione-2026-12-09.html (cartella HA). Stessa struttura
 // e animazioni della pagina programma lavatrice, colori petrolio e azzurro.
 // Le durate non ci sono apposta: mancano ancora i tempi delle pulizie (scelta
-// dell'utente); la settimana segna solo quando parte, con un blocco di larghezza fissa.
+// dell'utente); la settimana segna con un blocco chi parte a un'ora e con una fascia a righe
+// chi aspetta che usciate (dall'ora di inizio a quella di fine).
 //
 // Pezzi in HA (package robot + script + automazione):
 //   sensor.robot_programmazioni   attributi programmazioni, saltate, attese, rinvii, eventi
@@ -20897,7 +20898,10 @@ window.customCards.push({
 //                                 su casa e "una al giorno"; robot in base resta obbligatorio)
 //   automation.robot_pulizie_programmate  avviso, avvio, attese, Rimanda / Salta
 // Ogni programmazione: {id, v, r (id della scorciatoia, non il numero del pulsante),
-//   n, rn, days [0=lun..6=dom], ora "HH:MM", on, casa parti|aspetta|salta, oggi, avv}.
+//   n, rn, days [0=lun..6=dom], ora "HH:MM", on, casa parti|aspetta|salta, oggi, avv,
+//   fino "HH:MM" (con aspetta: fin quando aspetta che usciate; se manca, ora + 3 h),
+//   porta (parte solo se la porta della camera e' aperta), sens (entity_id del sensore;
+//   vuoto = sensore non ancora abbinato, e allora la pulizia con porta non parte)}.
 // Le routine vengono dall'attributo `shortcuts` del vacuum (nome, stanze, modo).
 //
 // Config:
@@ -20914,6 +20918,7 @@ const RS_SLOT = 40; // larghezza fissa del blocco (minuti) finche' non ci sono l
 const RS_A = 6 * 60; // la striscia dell'ora va dalle 6 alle 24, partenza max 23:00
 const RS_S = 18 * 60;
 const RS_MAX = 23 * 60;
+const RS_FMAX = 23 * 60 + 45; // fine attesa massima (lo script la legge come ora di oggi)
 
 function rsHm(m) {
   m = ((Math.round(m) % 1440) + 1440) % 1440;
@@ -20936,6 +20941,26 @@ function rsGiorni(d) {
   if (k === '01234') return 'lun.–ven.';
   if (k === '56') return 'sab. e dom.';
   return s.length ? s.map((x) => RS_DL[x]).join(' ') : 'nessun giorno';
+}
+// Fine dell'attesa in minuti: `fino` della pulizia, altrimenti 3 ore dopo la partenza.
+function rsFino(p) {
+  const t = rsMin(p.ora);
+  const f = p.fino ? rsMin(p.fino) : t + 180;
+  return Math.min(RS_FMAX, Math.max(t + 30, f));
+}
+// "14:00" oppure "06–14" se aspetta che usciate
+function rsQuandoBreve(p) {
+  if (p.casa !== 'aspetta') return p.ora;
+  const h = (m) => (m % 60 ? rsHm(m) : String(Math.floor(m / 60)).padStart(2, '0'));
+  return h(rsMin(p.ora)) + '–' + h(rsFino(p));
+}
+// Stato della porta della camera per una pulizia con `porta`: {ok, txt}
+function rsPorta(hass, p) {
+  if (!p.porta) return null;
+  const s = p.sens && hass.states[p.sens];
+  if (!p.sens) return { ok: false, chiusa: false, txt: 'serve la porta della camera aperta, ma il sensore non è ancora abbinato: per ora non parte' };
+  if (!s || s.state === 'unavailable' || s.state === 'unknown') return { ok: false, chiusa: false, txt: 'il sensore della porta non risponde: per ora non parte' };
+  return s.state === 'on' ? { ok: true, txt: 'porta della camera aperta' } : { ok: false, chiusa: true, txt: 'porta della camera chiusa: se resta così non parte' };
 }
 function rsWd(d) {
   return (d.getDay() + 6) % 7;
@@ -21035,6 +21060,7 @@ class RobotScheduleCard extends HTMLElement {
     this._loc = {};
     if (!this._wired) {
       this._wired = true;
+      this.addEventListener('change', (e) => this._cambia(e));
       this.addEventListener('click', (e) => this._click(e));
       this.addEventListener('pointerdown', (e) => this._down(e));
       this.addEventListener('pointermove', (e) => this._move(e));
@@ -21191,7 +21217,8 @@ class RobotScheduleCard extends HTMLElement {
       return '<div class="rs-hero rs-wait"><div class="rs-two"><div><div class="rs-k">Aspetta casa vuota</div><div class="rs-bigv">' + this._flap(rsHm(fino.getHours() * 60 + fino.getMinutes())) + '</div></div>' +
         '<div><div class="rs-k">Al massimo tra</div><div class="rs-bigv" data-cnt="' + Math.round((fino - now) / 60000) + '">' + rsDur((fino - now) / 60000) + '</div></div></div>' +
         '<div class="rs-meta"><span><b>' + mgddEsc(r ? r.n : p.n || 'Pulizia') + '</b></span><span class="rs-sp"></span><span>delle ' + mgddEsc(p.ora) + '</span></div>' +
-        '<div class="rs-note">' + (c.nomi.length ? '<b>' + mgddEsc(c.nomi.join(' e ')) + '</b> in casa: parte' : 'Parte') + ' appena uscite; se non succede entro le ' + rsHm(fino.getHours() * 60 + fino.getMinutes()) + ' la salta.</div>' +
+        '<div class="rs-note">' + (c.nomi.length ? '<b>' + mgddEsc(c.nomi.join(' e ')) + '</b> in casa: parte' : 'Parte') + ' appena uscite; se non succede entro le ' + rsHm(fino.getHours() * 60 + fino.getMinutes()) + ' la salta.' +
+          (p.porta ? ' ' + rsPorta(h, p).txt.charAt(0).toUpperCase() + rsPorta(h, p).txt.slice(1) + '.' : '') + '</div>' +
         '<div class="rs-hact"><button data-act="now" data-id="' + mgddEsc(p.id) + '"' + (this._conf === 'now' ? ' class="rs-conf"' : '') + '>' + (this._conf === 'now' ? 'Conferma avvio' : 'Avvia ora') + '</button><button data-open="' + mgddEsc(p.id) + '">Modifica</button></div></div>';
     }
     const b = rsProssima(lista, D.saltate, D.rinvii, now);
@@ -21204,11 +21231,13 @@ class RobotScheduleCard extends HTMLElement {
     const g = b.k === 0 ? 'Oggi' : b.k === 1 ? 'Domani' : RS_DF[rsWd(b.at)];
     const c = this._inCasa();
     const chi = c.nomi.length ? '<b>' + mgddEsc(c.nomi.join(' e ')) + '</b> in casa' : c.n ? '<b>Qualcuno è in casa</b>' : '';
-    let cond = b.p.casa === 'aspetta' ? (chi ? chi + ': se restate, aspetta che usciate (al massimo 3 ore)' : 'Parte solo a casa vuota, altrimenti aspetta fino a 3 ore')
+    const fn = rsHm(rsFino(b.p));
+    let cond = b.p.casa === 'aspetta' ? (chi ? chi + ': se restate, aspetta che usciate, fino alle ' + fn : 'Parte solo a casa vuota, altrimenti aspetta fino alle ' + fn)
       : b.p.casa === 'salta' ? (chi ? chi + ': se restate, la salta' : 'Salta se c’è qualcuno in casa') : 'Parte comunque, anche con voi in casa';
     if (b.p.oggi) cond += '; non parte se oggi ha già pulito';
+    if (b.p.porta) cond += '; ' + rsPorta(h, b.p).txt;
     if (b.tipo === 'rinvio') cond = 'Rimandata di un’ora dalla notifica. ' + cond;
-    return '<div class="rs-hero' + (b.p.casa !== 'parti' && c.n > 0 && b.k === 0 ? ' rs-wait' : '') + '"><div class="rs-two"><div><div class="rs-k">' + g + ' alle</div><div class="rs-bigv">' +
+    return '<div class="rs-hero' + (b.p.casa !== 'parti' && c.n > 0 && b.k === 0 ? ' rs-wait' : '') + '"><div class="rs-two"><div><div class="rs-k">' + g + (b.p.casa === 'aspetta' && b.tipo === 'avvio' ? ' dalle' : ' alle') + '</div><div class="rs-bigv">' +
       this._flap(rsHm(b.at.getHours() * 60 + b.at.getMinutes())) + '</div></div>' +
       '<div><div class="rs-k">Tra</div><div class="rs-bigv" data-cnt="' + Math.round(tra) + '">' + rsDur(tra) + '</div></div></div>' +
       '<div class="rs-meta"><span><b>' + mgddEsc(r ? r.n : b.p.n || 'Routine ' + b.p.r) + '</b></span><span class="rs-sp"></span><span>' + rsGiorni(b.p.days) + '</span></div>' +
@@ -21230,13 +21259,17 @@ class RobotScheduleCard extends HTMLElement {
     const A = RS_A;
     const S = 17 * 60; // 6..23
     const pc = (m) => (Math.max(0, Math.min(S, m - A)) / S * 100).toFixed(2) + '%';
-    let h = '<div class="rs-c"><div class="rs-lbl">La settimana<small>quando parte, dalle 6 alle 23</small></div><div class="rs-wk">';
+    let h = '<div class="rs-c"><div class="rs-lbl">La settimana<small>a righe: aspetta che usciate</small></div><div class="rs-wk">';
     for (let d = 0; d < 7; d++) {
       let bl = '';
       lista.filter((p) => (p.days || []).indexOf(d) >= 0).forEach((p) => {
         const t = rsMin(p.ora);
-        const past = d < oggi || (d === oggi && t < nowM);
-        bl += '<i class="rs-wb' + (p.on ? '' : ' rs-off') + (past && p.on ? ' rs-past' : '') + '" style="left:' + pc(t) + ';width:' + (RS_SLOT / S * 100).toFixed(2) + '%"></i>';
+        const asp = p.casa === 'aspetta';
+        const f = asp ? rsFino(p) : t;
+        const past = d < oggi || (d === oggi && f < nowM);
+        bl += asp
+          ? '<i class="rs-wu' + (p.on ? '' : ' rs-off') + (past && p.on ? ' rs-past' : '') + '" style="left:' + pc(t) + ';width:calc(' + pc(f) + ' - ' + pc(t) + ')"><i></i></i>'
+          : '<i class="rs-wb' + (p.on ? '' : ' rs-off') + (past && p.on ? ' rs-past' : '') + '" style="left:' + pc(t) + ';width:' + (RS_SLOT / S * 100).toFixed(2) + '%"></i>';
       });
       h += '<span class="rs-d' + (d === oggi ? ' rs-today' : '') + '">' + RS_DN[d] + '</span><div class="rs-trk' + (d === oggi ? ' rs-today' : '') + '"><i class="rs-wn" style="left:' + pc(22 * 60) + ';right:0"></i>' + bl +
         (d === oggi && nowM >= A && nowM <= A + S ? '<i class="rs-wnow" style="left:' + pc(nowM) + '"></i>' : '') + '</div>';
@@ -21263,13 +21296,13 @@ class RobotScheduleCard extends HTMLElement {
       const r = R.find((x) => x.id === Number(p.r));
       const nome = r ? r.n : (p.n || 'Routine ' + p.r) + ' (non più nell’app)';
       h += '<div class="rs-sc' + (p.on ? ' rs-on' : '') + '" data-open="' + mgddEsc(p.id) + '" role="button" tabindex="0">' +
-        '<span class="rs-ic2">' + ldIco(r ? r.ic : 'help-circle-outline') + '</span><span class="rs-tm">' + mgddEsc(p.ora) + '</span>' +
-        '<span class="rs-itx"><b>' + mgddEsc(nome) + '</b><span>' + rsGiorni(p.days) + (r ? ' · ' + r.z : '') + '</span></span>' +
+        '<span class="rs-ic2">' + ldIco(r ? r.ic : 'help-circle-outline') + '</span><span class="rs-tm' + (p.casa === 'aspetta' ? ' rs-rg' : '') + '">' + mgddEsc(rsQuandoBreve(p)) + '</span>' +
+        '<span class="rs-itx"><b>' + mgddEsc(nome) + '</b><span>' + rsGiorni(p.days) + (p.casa === 'aspetta' ? ' · appena uscite' : p.casa === 'salta' ? ' · se siete fuori' : '') + (p.porta ? ' · porta camera' : r ? ' · ' + r.z : '') + '</span></span>' +
         '<button class="rs-swi" data-sw="' + mgddEsc(p.id) + '" role="switch" aria-checked="' + !!p.on + '" aria-label="Attiva ' + mgddEsc(nome) + '"></button></div>';
     });
     h += '<button class="rs-add" data-act="new"' + (R.length ? '' : ' disabled') + '>' + ldIco('plus') + 'Nuova pulizia</button>' +
       (R.length ? '' : '<div class="rs-note">Il robot non ha routine: creale nell’app Dreame e premi «Ricarica scorciatoie».</div>') + '</div>' +
-      '<div class="rs-note rs-foot">Parte da HA all’ora scelta con la routine dell’app. Le durate compariranno quando ci sarà lo storico delle pulizie.</div></div>';
+      '<div class="rs-note rs-foot">Parte da HA all’ora scelta con la routine dell’app; con «Aspetta», appena uscite entro l’ora di fine. Le durate compariranno quando ci sarà lo storico delle pulizie.</div></div>';
     return h;
   }
 
@@ -21289,29 +21322,51 @@ class RobotScheduleCard extends HTMLElement {
     const R = rsRoutine(this._hass, rob.entity);
     const r = R.find((x) => x.id === ed.r);
     const pc = (m) => (Math.max(0, Math.min(RS_S, m - RS_A)) / RS_S * 100).toFixed(2) + '%';
-    const condV = [ed.casa === 'parti' ? 'parte comunque' : ed.casa === 'aspetta' ? 'aspetta casa vuota' : 'salta se c’è qualcuno',
-      ed.oggi ? 'una al giorno' : '', ed.avv ? 'avviso prima' : ''].filter(Boolean).join(', ');
+    const asp = ed.casa === 'aspetta';
+    const condV = [ed.porta ? 'porta camera' : '', ed.oggi ? 'una al giorno' : '', ed.avv ? 'avviso prima' : ''].filter(Boolean).join(', ') || 'nessuna';
+    const sensori = Object.keys(this._hass.states).filter((id) => id.indexOf('binary_sensor.') === 0 &&
+      ['door', 'opening', 'window', 'garage_door'].indexOf(this._hass.states[id].attributes.device_class) >= 0)
+      .map((id) => ({ v: id, l: this._hass.states[id].attributes.friendly_name || id }))
+      .sort((a, b) => a.l.localeCompare(b.l, 'it'));
+    if (ed.sens && !sensori.some((x) => x.v === ed.sens)) sensori.unshift({ v: ed.sens, l: ed.sens + ' (non trovato)' });
+    const sStato = ed.sens && this._hass.states[ed.sens] ? this._hass.states[ed.sens].state : null;
     let tk = '';
     for (let x = 9; x <= 21; x += 3) tk += '<i class="rs-dtk" style="left:' + pc(x * 60) + '"></i><span class="rs-dtl" style="left:' + pc(x * 60) + '">' + String(x).padStart(2, '0') + '</span>';
     const preset = ({ '01234': 'feriali', 56: 'weekend', '0123456': 'tutti' })[ed.days.slice().sort((a, b) => a - b).join('')] || '';
     const busy = this._busy === 'salva';
     let h = '<div class="rs"><div class="rs-bar"><button class="rs-back" data-act="lista" aria-label="Torna all’elenco">' + ldIco('chevron-left') + '</button><h1>' + (ed.id ? 'Modifica pulizia' : 'Nuova pulizia') + '</h1></div>' +
-      '<div class="rs-pills"><span class="rs-pill rs-pp"><i></i>' + mgddEsc(this._robNome(rob)) + '</span><span class="rs-pill rs-pn"><i></i>' + rsGiorni(ed.days) + ' alle ' + rsHm(ed.t) + '</span></div>' +
+      '<div class="rs-pills"><span class="rs-pill rs-pp"><i></i>' + mgddEsc(this._robNome(rob)) + '</span><span class="rs-pill rs-pn"><i></i>' + rsGiorni(ed.days) + (asp ? ' dalle ' + rsHm(ed.t) + ' fino alle ' + rsHm(ed.f) : ' alle ' + rsHm(ed.t)) + '</span></div>' +
       '<div class="rs-c"><div class="rs-lbl">Cosa<small>le routine dell’app</small></div><div class="rs-rgr">' +
       R.map((x) => '<button class="rs-rt' + (x.id === ed.r ? ' rs-sel' : '') + '" data-r="' + x.id + '"><span class="rs-ic">' + ldIco(x.ic) + '</span><b>' + mgddEsc(x.n) + '</b><span>' + x.z + '</span></button>').join('') +
       '</div><div class="rs-note">' + (r ? mgddEsc(r.n) + ': ' + r.z + ' · ' + r.modo + (r.passate > 1 ? ' · ' + r.passate + ' passate' : '') + '.' : 'Scegli una routine.') + '</div></div>' +
       '<div class="rs-c"><div class="rs-lbl">Giorni<small>' + rsGiorni(ed.days) + '</small></div><div class="rs-days">' +
       RS_DN.map((d, i) => '<button class="rs-dy' + (ed.days.indexOf(i) >= 0 ? ' rs-on' : '') + '" data-day="' + i + '" aria-pressed="' + (ed.days.indexOf(i) >= 0) + '" aria-label="' + RS_DF[i] + '">' + d + '</button>').join('') + '</div>' +
       this._seg('preset', [{ v: 'feriali', l: 'Lun–Ven' }, { v: 'weekend', l: 'Weekend' }, { v: 'tutti', l: 'Ogni giorno' }], preset) + '</div>' +
-      '<div class="rs-c"><div class="rs-lbl">Ora<small>trascina l’inizio</small></div><div class="rs-day"><div class="rs-dtr"><i class="rs-dn" style="left:' + pc(22 * 60) + ';right:0"></i></div>' + tk +
-      '<div class="rs-blk" data-blk tabindex="0" role="slider" aria-label="Ora di partenza" aria-valuetext="' + rsHm(ed.t) + '" style="left:' + pc(ed.t) + ';width:' + (RS_SLOT / RS_S * 100).toFixed(2) + '%"></div></div>' +
-      '<div class="rs-big2"><div><span>Parte alle</span><b data-q="s">' + rsHm(ed.t) + '</b></div><div><span>La prossima</span><b data-q="e">' + this._prossimaEd(ed.t) + '</b></div></div>' +
+      '<div class="rs-c"><div class="rs-lbl">Quando<small>' + (asp ? 'trascina inizio e fine' : 'trascina l’inizio') + '</small></div>' +
+      '<div class="rs-lbl rs-lbl2">Se siete in casa</div>' +
+      this._seg('casa', [{ v: 'parti', l: 'Parte' }, { v: 'aspetta', l: 'Aspetta' }, { v: 'salta', l: 'Salta' }], ed.casa) +
+      '<div class="rs-day rs-day2"><div class="rs-dtr"><i class="rs-dn" style="left:' + pc(22 * 60) + ';right:0"></i></div>' + tk +
+      (asp
+        ? '<i class="rs-rsel" style="left:' + pc(ed.t) + ';width:calc(' + pc(ed.f) + ' - ' + pc(ed.t) + ')"></i>' +
+          '<i class="rs-hd" data-h="t" tabindex="0" role="slider" aria-label="Dalle" aria-valuetext="' + rsHm(ed.t) + '" style="left:' + pc(ed.t) + '"></i>' +
+          '<i class="rs-hd rs-end" data-h="f" tabindex="0" role="slider" aria-label="Fino alle" aria-valuetext="' + rsHm(ed.f) + '" style="left:' + pc(ed.f) + '"></i>'
+        : '<div class="rs-blk" data-blk tabindex="0" role="slider" aria-label="Ora di partenza" aria-valuetext="' + rsHm(ed.t) + '" style="left:' + pc(ed.t) + ';width:' + (RS_SLOT / RS_S * 100).toFixed(2) + '%"></div>') + '</div>' +
+      '<div class="rs-big2"><div><span>' + (asp ? 'Dalle' : 'Parte alle') + '</span><b data-q="s">' + rsHm(ed.t) + '</b></div>' +
+      (asp ? '<div><span>Fino alle</span><b data-q="f">' + rsHm(ed.f) + '</b></div>' : '<div><span>La prossima</span><b data-q="e">' + this._prossimaEd(ed.t) + '</b></div>') + '</div>' +
       '<div class="rs-nudge"><button data-t="-15">−15 min</button><button data-t="15">+15 min</button></div>' +
+      '<div class="rs-note">' + (asp ? 'Alle ' + rsHm(ed.t) + ', se la casa è vuota parte subito; se ci siete aspetta che usciate. Dopo le ' + rsHm(ed.f) + ' per quel giorno la salta. La prossima: <b data-q="e">' + this._prossimaEd(ed.t) + '</b>.'
+        : ed.casa === 'salta' ? 'Se all’ora giusta c’è qualcuno, quella pulizia salta.' : 'Parte all’ora giusta, anche con voi in casa.') + '</div></div>' +
+      '<div class="rs-c">' +
       '<button class="rs-exh" data-act="cond" aria-expanded="' + !!this._open + '"><span class="rs-kk">Condizioni</span><span class="rs-v">' + condV + '</span><span class="rs-ar">' + ldIco('chevron-down') + '</span></button>' +
-      (this._open ? '<div class="rs-exb"><div class="rs-o"><div class="rs-lbl">Se qualcuno è in casa</div>' +
-        this._seg('casa', [{ v: 'parti', l: 'Parte' }, { v: 'aspetta', l: 'Aspetta' }, { v: 'salta', l: 'Salta' }], ed.casa) +
-        '<div class="rs-note">' + (ed.casa === 'aspetta' ? 'Aspetta che usciate tutti, al massimo 3 ore; poi la salta e ve lo dice.'
-          : ed.casa === 'salta' ? 'Se all’ora giusta c’è qualcuno, quella pulizia salta.' : 'Parte all’ora giusta, anche con voi in casa.') + '</div></div>' +
+      (this._open ? '<div class="rs-exb">' +
+        '<button class="rs-it' + (ed.porta ? ' rs-on' : '') + '" data-sw2="porta" role="switch" aria-checked="' + !!ed.porta + '"><span class="rs-ic2">' + ldIco('door-open') + '</span><span class="rs-itx"><b>Solo se la porta della camera è aperta</b><span>' +
+          (ed.porta ? (ed.sens ? 'dal sensore scelto qui sotto' : 'senza sensore non parte') : 'per le routine che passano dalla camera') + '</span></span><span class="rs-swi"></span></button>' +
+        (ed.porta ? '<div class="rs-sens' + (sStato === 'on' || sStato === 'off' ? ' rs-ok' : '') + '">' +
+          (!ed.sens ? '<b>Sensore non ancora abbinato.</b> Finché non lo scegli qui, questa pulizia non parte. Quando lo abbini in Zigbee2MQTT comparirà nell’elenco.'
+            : sStato === 'on' ? '<b>Porta della camera aperta</b>: può partire.' : sStato === 'off' ? '<b>Porta della camera chiusa</b>: se resta così non parte.'
+              : '<b>Il sensore non risponde.</b> Finché non torna, questa pulizia non parte.') +
+          '<select data-sens aria-label="Sensore della porta"><option value="">Nessun sensore (non parte)</option>' +
+          sensori.map((o) => '<option value="' + mgddEsc(o.v) + '"' + (o.v === ed.sens ? ' selected' : '') + '>' + mgddEsc(o.l) + '</option>').join('') + '</select></div>' : '') +
         [{ k: 'oggi', n: 'Una pulizia al giorno', d: 'salta se oggi il robot ha già pulito', ic: 'calendar-check-outline' },
           { k: 'avv', n: 'Avvisami 10 minuti prima', d: 'notifica con Rimanda 1 h e Salta', ic: 'bell-outline' }]
           .map((o) => '<button class="rs-it' + (ed[o.k] ? ' rs-on' : '') + '" data-sw2="' + o.k + '" role="switch" aria-checked="' + !!ed[o.k] + '"><span class="rs-ic2">' + ldIco(o.ic) + '</span><span class="rs-itx"><b>' + o.n + '</b><span>' + o.d + '</span></span><span class="rs-swi"></span></button>').join('') + '</div>' : '') +
@@ -21336,7 +21391,7 @@ class RobotScheduleCard extends HTMLElement {
       if (anim) {
         root.querySelectorAll(':scope > *').forEach((el, i) => el.animate([{ opacity: 0, transform: 'translateY(14px)' }, { opacity: 1, transform: 'none' }],
           { duration: 460, delay: Math.min(i, 10) * 45, easing: ease, fill: 'backwards' }));
-        root.querySelectorAll('.rs-wb').forEach((b, i) => b.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: 520, delay: 200 + i * 55, easing: ease, fill: 'backwards' }));
+        root.querySelectorAll('.rs-wb,.rs-wu').forEach((b, i) => b.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: 520, delay: 200 + i * 55, easing: ease, fill: 'backwards' }));
         root.querySelectorAll('.rs-tx').forEach((x) => x.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: 800, delay: 250, easing: ease, fill: 'backwards' }));
         const cn = root.querySelector('[data-cnt]');
         if (cn) {
@@ -21401,9 +21456,9 @@ class RobotScheduleCard extends HTMLElement {
     const p = id ? this._lista().find((x) => x.id === id) : null;
     const now = this._now();
     this._ed = p
-      ? { id: p.id, r: Number(p.r), days: (p.days || []).slice(), t: rsMin(p.ora), on: p.on !== false, casa: p.casa || 'aspetta', oggi: !!p.oggi, avv: !!p.avv }
-      : { id: null, r: R.length ? R[0].id : null, days: [rsWd(now)], t: 15 * 60, on: true, casa: 'aspetta', oggi: true, avv: false };
-    this._open = false;
+      ? { id: p.id, r: Number(p.r), days: (p.days || []).slice(), t: rsMin(p.ora), f: rsFino(p), on: p.on !== false, casa: p.casa || 'aspetta', oggi: !!p.oggi, avv: !!p.avv, porta: !!p.porta, sens: p.sens || '' }
+      : { id: null, r: R.length ? R[0].id : null, days: [rsWd(now)], t: 15 * 60, f: 18 * 60, on: true, casa: 'aspetta', oggi: true, avv: false, porta: false, sens: '' };
+    this._open = !!this._ed.porta;
     this._conf = null;
     this._err = null;
     this._rPrev = null;
@@ -21431,7 +21486,10 @@ class RobotScheduleCard extends HTMLElement {
     const R = rsRoutine(this._hass, rob.entity);
     const pulita = lista.map((p) => {
       const r = R.find((x) => x.id === Number(p.r));
-      return { id: p.id, r: Number(p.r), n: r ? r.n : p.n || '', rn, days: p.days.slice().sort((a, b) => a - b), ora: p.ora, on: !!p.on, casa: p.casa, oggi: !!p.oggi, avv: !!p.avv };
+      const q = { id: p.id, r: Number(p.r), n: r ? r.n : p.n || '', rn, days: p.days.slice().sort((a, b) => a - b), ora: p.ora, on: !!p.on, casa: p.casa, oggi: !!p.oggi, avv: !!p.avv };
+      if (p.fino) q.fino = p.fino;
+      if (p.porta) { q.porta = true; q.sens = p.sens || ''; }
+      return q;
     }).sort((a, b) => rsMin(a.ora) - rsMin(b.ora));
     this._loc[this._robot] = pulita.map((p) => Object.assign({ v: this._robot }, p));
     return this._hass.callService('script', 'robot_programmazione', { op: 'salva', v: this._robot, lista: pulita });
@@ -21457,7 +21515,8 @@ class RobotScheduleCard extends HTMLElement {
     this._busy = 'salva';
     this._render();
     const lista = this._lista().map((p) => Object.assign({}, p));
-    const nuovo = { id: ed.id || 'p' + Date.now().toString(36), r: ed.r, days: ed.days.slice(), ora: rsHm(ed.t), on: ed.id ? ed.on : true, casa: ed.casa, oggi: ed.oggi, avv: ed.avv };
+    const nuovo = { id: ed.id || 'p' + Date.now().toString(36), r: ed.r, days: ed.days.slice(), ora: rsHm(ed.t), on: ed.id ? ed.on : true, casa: ed.casa, oggi: ed.oggi, avv: ed.avv,
+      fino: ed.casa === 'aspetta' ? rsHm(ed.f) : undefined, porta: !!ed.porta, sens: ed.porta ? ed.sens : '' };
     const i = lista.findIndex((p) => p.id === ed.id);
     if (i >= 0) lista[i] = nuovo; else lista.push(nuovo);
     const R = rsRoutine(this._hass, this._robot);
@@ -21467,7 +21526,7 @@ class RobotScheduleCard extends HTMLElement {
       setTimeout(() => {
         this._busy = null;
         this._flash = nuovo.id;
-        this._toast('Salvata: ' + nome + ', ' + rsGiorni(nuovo.days) + ' alle ' + nuovo.ora);
+        this._toast('Salvata: ' + nome + ', ' + rsGiorni(nuovo.days) + (nuovo.casa === 'aspetta' ? ' dalle ' + nuovo.ora + ' fino alle ' + nuovo.fino : ' alle ' + nuovo.ora));
         this._alLista();
       }, Math.max(0, 650 - (Date.now() - t0)));
     }).catch((e) => {
@@ -21536,9 +21595,15 @@ class RobotScheduleCard extends HTMLElement {
       return;
     }
     if (d.seg === 'preset') { ed.days = { feriali: [0, 1, 2, 3, 4], weekend: [5, 6], tutti: [0, 1, 2, 3, 4, 5, 6] }[d.v]; this._err = null; this._render(); return; }
-    if (d.seg === 'casa') { ed.casa = d.v; this._render(); return; }
+    if (d.seg === 'casa') {
+      this._setSeg(t);
+      ed.casa = d.v;
+      if (ed.f <= ed.t) ed.f = Math.min(RS_FMAX, ed.t + 180);
+      setTimeout(() => this._render(), 300);
+      return;
+    }
     if (d.sw2) { ed[d.sw2] = !ed[d.sw2]; this._render(); return; }
-    if (d.t) { ed.t = Math.max(RS_A, Math.min(RS_MAX, ed.t + Number(d.t))); this._render(); return; }
+    if (d.t) { ed.t = this._limT(ed.t + Number(d.t)); this._render(); return; }
     if (d.act === 'cond') { this._open = !this._open; this._apri = this._open; this._render(); return; }
     if (d.act === 'del') {
       if (this._conf !== 'del') { this._conferma('del'); return; }
@@ -21565,16 +21630,46 @@ class RobotScheduleCard extends HTMLElement {
     if (!t || !t.matches) return;
     if ((e.key === 'Enter' || e.key === ' ') && t.matches('[data-knob]')) { e.preventDefault(); this._salvaEd(); return; }
     if ((e.key === 'Enter' || e.key === ' ') && t.matches('.rs-sc[data-open]')) { e.preventDefault(); this._apriEd(t.getAttribute('data-open')); return; }
-    if (t.matches('[data-blk]') && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && this._ed) {
+    if (t.matches('[data-blk],[data-h]') && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && this._ed) {
       e.preventDefault();
-      this._ed.t = Math.max(RS_A, Math.min(RS_MAX, this._ed.t + (e.key === 'ArrowLeft' ? -15 : 15)));
+      const dt = e.key === 'ArrowLeft' ? -15 : 15;
+      if (t.getAttribute('data-h') === 'f') this._ed.f = this._limF(this._ed.f + dt); else this._ed.t = this._limT(this._ed.t + dt);
       this._render();
+      const q = this.querySelector(t.hasAttribute('data-h') ? '[data-h="' + t.getAttribute('data-h') + '"]' : '[data-blk]');
+      if (q) q.focus();
     }
+  }
+
+  // inizio: con «Aspetta» resta almeno 30 min prima della fine
+  _limT(m) {
+    const ed = this._ed;
+    return Math.max(RS_A, Math.min(ed.casa === 'aspetta' ? ed.f - 30 : RS_MAX, m));
+  }
+
+  _limF(m) {
+    return Math.max(this._ed.t + 30, Math.min(RS_FMAX, m));
+  }
+
+  // _change: il menu del sensore della porta
+  _cambia(e) {
+    const t = e.target;
+    if (!this._ed || !t || !t.matches || !t.matches('[data-sens]')) return;
+    this._ed.sens = t.value;
+    this._render();
   }
 
   // trascinamento del blocco dell'ora e dello scorrimento, come nella pagina lavatrice
   _down(e) {
     if (!this._ed) return;
+    const hd = e.target.closest && e.target.closest('[data-h]');
+    if (hd) {
+      const day = hd.parentElement;
+      e.preventDefault();
+      try { day.setPointerCapture(e.pointerId); } catch (x) { /* niente */ }
+      hd.classList.add('rs-grab');
+      this._drag = { hd, day, k: hd.getAttribute('data-h'), W: day.clientWidth, x0: day.getBoundingClientRect().left };
+      return;
+    }
     const bl = e.target.closest && e.target.closest('[data-blk]');
     if (bl) {
       const day = bl.parentElement;
@@ -21597,6 +21692,19 @@ class RobotScheduleCard extends HTMLElement {
   _move(e) {
     const d = this._drag;
     if (!d) return;
+    if (d.hd) {
+      const raw = RS_A + Math.round((e.clientX - d.x0) / d.W * RS_S / 15) * 15;
+      const ed = this._ed;
+      const m = d.k === 'f' ? this._limF(raw) : this._limT(raw);
+      if (d.k === 'f') ed.f = m; else ed.t = m;
+      const pc = (v) => ((v - RS_A) / RS_S * 100).toFixed(2) + '%';
+      d.hd.style.left = pc(m);
+      const rs = d.day.querySelector('.rs-rsel');
+      if (rs) { rs.style.left = pc(ed.t); rs.style.width = 'calc(' + pc(ed.f) + ' - ' + pc(ed.t) + ')'; }
+      const q = this.querySelector(d.k === 'f' ? '[data-q=f]' : '[data-q=s]');
+      if (q) q.textContent = rsHm(m);
+      return;
+    }
     if (d.day) {
       const maxL = d.W * (RS_MAX - RS_A) / RS_S;
       const l = Math.max(0, Math.min(maxL, d.l0 + e.clientX - d.x0));
@@ -21620,9 +21728,14 @@ class RobotScheduleCard extends HTMLElement {
     const d = this._drag;
     if (!d) return;
     this._drag = null;
+    if (d.hd) {
+      d.hd.classList.remove('rs-grab');
+      this._render();
+      return;
+    }
     if (d.day) {
       d.bl.classList.remove('rs-grab');
-      if (!annulla) this._ed.t = Math.min(RS_MAX, d.t);
+      if (!annulla) this._ed.t = this._limT(d.t);
       d.bl.style.left = ((this._ed.t - RS_A) / RS_S * 100).toFixed(2) + '%';
       this._render();
       return;
@@ -21742,6 +21855,22 @@ const RS_STYLES = '<style>' +
   '.rsq .rs-blk::before,.rsq .rs-blk::after{content:"";position:absolute;top:9px;bottom:9px;width:3px;border-radius:2px;background:rgba(255,255,255,.6);}' +
   '.rsq .rs-blk::before{left:6px;}.rsq .rs-blk::after{right:6px;}' +
   '.rsq .rs-blk.rs-grab{transition:transform .15s;transform:scaleY(1.12);cursor:grabbing;}' +
+  '.rsq .rs-wu{position:absolute;top:3px;bottom:3px;border-radius:4px;background:repeating-linear-gradient(135deg,var(--rs-pbd) 0 4px,transparent 4px 8px);border:1px solid var(--rs-pbd);transform-origin:left;}' +
+  '.rsq .rs-wu>i{position:absolute;left:0;top:0;bottom:0;width:6px;border-radius:3px;background:linear-gradient(180deg,var(--rs-p),var(--rs-q));}' +
+  '.rsq .rs-wu.rs-off{opacity:.35;}.rsq .rs-wu.rs-past{opacity:.35;}' +
+  '.rsq .rs-tm.rs-rg{font-size:14px;}' +
+  '.rsq .rs-lbl2{margin:2px 0 6px;}' +
+  '.rsq .rs-day2{margin-top:10px;}' +
+  '.rsq .rs-rsel{position:absolute;top:5px;height:32px;border-radius:9px;background:repeating-linear-gradient(135deg,var(--rs-pbg) 0 6px,transparent 6px 12px),var(--rs-pbg);box-shadow:inset 0 0 0 1px var(--rs-pbd);}' +
+  '.rsq .rs-hd{position:absolute;top:1px;width:22px;height:40px;margin-left:-11px;border-radius:9px;background:linear-gradient(180deg,var(--rs-p),var(--rs-q));box-shadow:0 4px 14px rgba(11,135,147,.35);cursor:grab;touch-action:none;transition:transform .15s;}' +
+  '.rsq .rs-hd::after{content:"";position:absolute;left:9px;right:9px;top:12px;bottom:12px;border-radius:2px;background:rgba(255,255,255,.7);}' +
+  '.rsq .rs-hd.rs-end{background:var(--rs-bg);box-shadow:inset 0 0 0 2px var(--rs-p),0 4px 14px rgba(11,135,147,.2);}' +
+  '.rsq .rs-hd.rs-end::after{background:var(--rs-p);}' +
+  '.rsq .rs-hd.rs-grab{transform:scale(1.12);cursor:grabbing;}' +
+  '.rsq .rs-c>.rs-exh:first-child{margin-top:-11px;border-top:0;}' +
+  '.rsq .rs-sens{margin:2px 0 6px;border-radius:12px;padding:9px 10px;font-size:12px;line-height:1.45;color:var(--rs-t2);background:var(--rs-abg);}' +
+  '.rsq .rs-sens b{color:var(--rs-t1);}.rsq .rs-sens.rs-ok{background:var(--rs-gbg);}' +
+  '.rsq .rs-sens select{display:block;margin-top:6px;width:100%;height:34px;border-radius:9px;border:1px solid var(--rs-div);background:var(--rs-bg);color:var(--rs-t1);font:inherit;font-size:12.5px;padding:0 8px;}' +
   '.rsq .rs-big2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;margin-top:4px;}' +
   '.rsq .rs-big2 div{background:var(--rs-n);border-radius:11px;padding:7px 9px;}' +
   '.rsq .rs-big2 span{display:block;font-size:10.5px;color:var(--rs-t2);font-weight:600;white-space:nowrap;}' +
