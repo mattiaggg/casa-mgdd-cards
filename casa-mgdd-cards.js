@@ -14,7 +14,7 @@
  * casa-mgdd-purifier-tile-card, casa-mgdd-temperature-card,
  * casa-mgdd-robot-schedule-card, casa-mgdd-schedules-card.
  *
- * Version: 1.125.2
+ * Version: 1.125.3
  */
 
 // Inter, chiesto una volta sola per pagina.
@@ -21275,7 +21275,7 @@ class RobotScheduleCard extends HTMLElement {
       const q = asp ? du.m / (ff - t0 + du.m) * 100 : 100;
       fin = '<div class="rs-fin"><span>' + (b.k === 0 ? 'Parte tra ' + rsDur(tra) : 'Se parte alle ' + rsHm(t0)) + ' e finisce verso le <b>' + rsHm(t0 + du.m) + '</b></span></div>' +
         (asp ? '<div class="rs-fin"><div class="rs-fbar"><i style="width:' + q.toFixed(1) + '%"></i><u style="left:' + q.toFixed(1) + '%"></u></div><span>al più tardi <b>' + rsHm(ff + du.m) + '</b></span></div>' : '');
-      cond += '. Durata da ' + du.n + (du.n === 1 ? ' pulizia' : ' pulizie') + (du.p ? ': pulisce ~' + rsDur(du.p) + ', il resto sono i ritorni in base a metà' : '');
+      cond += '. Durata da ' + du.n + (du.n === 1 ? ' pulizia' : ' pulizie') + ', dalla partenza al rientro in base';
     }
     return '<div class="rs-hero' + (b.p.casa !== 'parti' && c.n > 0 && b.k === 0 ? ' rs-wait' : '') + '"><div class="rs-two"><div><div class="rs-k">' + g + (asp ? ' dalle' : ' alle') + '</div><div class="rs-bigv">' +
       this._flap(rsHm(t0)) + '</div></div>' +
@@ -21364,7 +21364,7 @@ class RobotScheduleCard extends HTMLElement {
       const mx = Math.max(1, ...ul.map((a) => +a[0] || 0));
       const bars = ul.map((a) => '<i class="' + (!a[2] ? 'rs-x' : +a[0] === d.m ? 'rs-med' : '') + '" style="height:' + Math.max(3, (+a[0] || 0) / mx * 20).toFixed(1) + 'px" title="' + (+a[0] || 0) + ' min' + (a[2] ? '' : ' (interrotta, non conta)') + '"></i>').join('');
       h += '<div class="rs-lr"><span class="rs-ic2">' + ldIco(x.ic) + '</span><span class="rs-lt"><b>' + mgddEsc(x.n) + '</b><span>' +
-        'pulisce ~' + rsDur(d.p) + ' · ' + (d.n === 1 ? '1 volta' : d.n + ' volte') + '</span></span>' +
+        (d.n === 1 ? 'da 1 pulizia' : 'da ' + d.n + ' pulizie') + '</span></span>' +
         (ul.length > 1 ? '<span class="rs-runs">' + bars + '</span>' : '<span></span>') + '<span class="rs-lv"><b>' + rsDurBig(d.m) + '</b></span></div>';
     });
     if (nuove.length) {
