@@ -36,6 +36,11 @@
   <button data-porta="on">aperta</button>
   <button data-porta="off">chiusa</button>
   <span>|</span>
+  <span>Storico:</span>
+  <button data-sto="0">nessuno</button>
+  <button data-sto="1">prime pulizie</button>
+  <button data-sto="5">5 per routine</button>
+  <span>|</span>
   <button id="attesa">Metti in attesa la prima</button>
   <button id="vuoto">Svuota</button>
   <button id="dark">Chiaro / scuro</button>
@@ -80,6 +85,10 @@
     { id: 'a4', v: AQ, r: 33, n: 'Aspira + Lava Approfondita', rn: 'Aqua20 Ultra', days: [6], ora: '13:30', on: false, casa: 'salta', oggi: false, avv: false },
   ];
   let saltate = [], attese = [], rinvii = [];
+  // durate finte (minuti dalle cronologie vere), la piu' recente prima: [fino al rientro, pulizia, completa]
+  const RUNS = { 35: [[70, 56, 1], [76, 61, 1], [71, 58, 1], [64, 12, 0], [73, 59, 1], [69, 57, 1]], 32: [[118, 92, 1], [124, 99, 1], [112, 86, 1]], 34: [[27, 19, 1], [24, 17, 1], [26, 18, 1], [22, 16, 1], [25, 18, 1]], 37: [[19, 12, 1]] };
+  let sto = 5;
+  const durate = () => Object.fromEntries(Object.entries(RUNS).map(([r, a]) => [AQ + '|' + r, sto === 0 ? [] : sto === 1 ? a.slice(0, 1) : a]).filter(([, a]) => a.length));
   let casa = 0, rob = 'docked', dark = false, porta = 'none';
   const log = (t) => { document.getElementById('log').textContent = new Date().toLocaleTimeString() + '  ' + t + '\n' + document.getElementById('log').textContent; };
   function states() {
@@ -87,7 +96,7 @@
     st[AQ] = { state: rob, attributes: { friendly_name: 'Aqua20 Pro Ultra', battery: rob === 'cleaning' ? 74 : 100, cleaning_progress: rob === 'cleaning' ? 42 : 0,
       shortcuts: Object.fromEntries(Object.entries(SC_AQ).map(([k, v]) => [k, Object.assign({}, v, { running: rob === 'cleaning' && k === '35' })])) } };
     st[L20] = { state: 'docked', attributes: { friendly_name: 'DreameBot L20', battery: 100, shortcuts: SC_L20 } };
-    st['sensor.programmazioni'] = { state: String(prog.filter((p) => p.on).length), attributes: { programmazioni: prog, saltate, attese, rinvii, aggiornato: new Date().toISOString() + Math.random() } };
+    st['sensor.programmazioni'] = { state: String(prog.filter((p) => p.on).length), attributes: { programmazioni: prog, saltate, attese, rinvii, durate: durate(), in_corso: rob === 'cleaning' ? { [AQ]: { r: 35, da: new Date(Date.now() - 25 * 60000).toISOString() } } : {}, aggiornato: new Date().toISOString() + Math.random() } };
     if (porta !== 'none') st['binary_sensor.porta_camera_contact'] = { state: porta, attributes: { friendly_name: 'Porta interna Camera', device_class: 'door' } };
     st['binary_sensor.porta_ingresso'] = { state: 'off', attributes: { friendly_name: 'Porta Ingresso', device_class: 'door' } };
     st['zone.home'] = { state: String(casa), attributes: {} };
@@ -118,6 +127,7 @@
   push();
   document.querySelectorAll('[data-casa]').forEach((b) => b.addEventListener('click', () => { casa = +b.dataset.casa; push(); }));
   document.querySelectorAll('[data-rob]').forEach((b) => b.addEventListener('click', () => { rob = b.dataset.rob; push(); }));
+  document.querySelectorAll('[data-sto]').forEach((b) => b.addEventListener('click', () => { sto = +b.dataset.sto; push(); }));
   document.querySelectorAll('[data-porta]').forEach((b) => b.addEventListener('click', () => { porta = b.dataset.porta; push(); }));
   document.getElementById('attesa').addEventListener('click', () => { attese = [{ id: 'a1', fino: new Date(Date.now() + 150 * 60000).toISOString() }]; push(); });
   document.getElementById('vuoto').addEventListener('click', () => { prog = []; attese = []; push(); });

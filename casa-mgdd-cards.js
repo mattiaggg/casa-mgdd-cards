@@ -14,7 +14,7 @@
  * casa-mgdd-purifier-tile-card, casa-mgdd-temperature-card,
  * casa-mgdd-robot-schedule-card, casa-mgdd-schedules-card.
  *
- * Version: 1.124.2
+ * Version: 1.125.0
  */
 
 // Inter, chiesto una volta sola per pagina.
@@ -20887,9 +20887,13 @@ window.customCards.push({
 // programmazioni nel robot, quindi le tiene HA. Mockup approvato:
 // docs/mockup-robot-programmazione-2026-12-09.html (cartella HA). Stessa struttura
 // e animazioni della pagina programma lavatrice, colori petrolio e azzurro.
-// Le durate non ci sono apposta: mancano ancora i tempi delle pulizie (scelta
-// dell'utente); la settimana segna con un blocco chi parte a un'ora e con una fascia a righe
-// chi aspetta che usciate (dall'ora di inizio a quella di fine).
+// Durate (2026-12-10, mockup docs/mockup-robot-durate-2026-12-10.html): il package le impara
+// dalle pulizie vere, per robot e routine, nell'attributo `durate` di sensor.programmazioni
+// {"vacuum.x|r": [[minuti dalla partenza al rientro definitivo, minuti di pulizia, completa 1/0], ...]}
+// (lavaggio finale dei panni e asciugatura esclusi, scelta dell'utente). Qui si usa il valore di
+// mezzo delle ultime RS_N complete; finche' una routine non ne ha, blocco fisso RS_SLOT tratteggiato.
+// La settimana segna con un blocco chi parte a un'ora e con una fascia a righe chi aspetta che
+// usciate (dall'ora di inizio a quella di fine, piu' la durata).
 //
 // Pezzi in HA (package programmazioni + script + automazione; fino al 2026-12-10 package robot):
 //   sensor.programmazioni         attributi programmazioni (con `tipo`, qui solo robot), saltate,
@@ -20915,7 +20919,8 @@ const RS_E = { prog: 'sensor.programmazioni', home: 'zone.home' };
 const RS_DN = ['L', 'M', 'M', 'G', 'V', 'S', 'D'];
 const RS_DL = ['lun.', 'mar.', 'mer.', 'gio.', 'ven.', 'sab.', 'dom.'];
 const RS_DF = ['Lunedì', 'Martedì', 'Mercoledì', 'Giovedì', 'Venerdì', 'Sabato', 'Domenica'];
-const RS_SLOT = 40; // larghezza fissa del blocco (minuti) finche' non ci sono le durate vere
+const RS_SLOT = 40; // larghezza del blocco (minuti) per le routine di cui non si sa ancora la durata
+const RS_N = 5; // pulizie complete usate per la durata di una routine
 const RS_A = 6 * 60; // la striscia dell'ora va dalle 6 alle 24, partenza max 23:00
 const RS_S = 18 * 60;
 const RS_MAX = 23 * 60;
@@ -20962,6 +20967,26 @@ function rsPorta(hass, p) {
   if (!p.sens) return { ok: false, chiusa: false, txt: 'serve la porta della camera aperta, ma il sensore non è ancora abbinato: per ora non parte' };
   if (!s || s.state === 'unavailable' || s.state === 'unknown') return { ok: false, chiusa: false, txt: 'il sensore della porta non risponde: per ora non parte' };
   return s.state === 'on' ? { ok: true, txt: 'porta della camera aperta' } : { ok: false, chiusa: true, txt: 'porta della camera chiusa: se resta così non parte' };
+}
+// Durata imparata della routine r del robot v: {m: minuti fino al rientro (valore di mezzo
+// delle ultime RS_N complete), p: minuti di pulizia, n: pulizie usate, runs: ultime pulizie
+// [[m, p, ok], ...] dalla piu' recente}; m = null se non ne ha ancora viste.
+function rsDurata(hass, v, r) {
+  const s = hass && hass.states[RS_E.prog];
+  const du = (s && s.attributes && s.attributes.durate) || {};
+  const runs = Array.isArray(du[v + '|' + r]) ? du[v + '|' + r].filter(Array.isArray) : [];
+  const ok = runs.filter((x) => x[2]).slice(0, RS_N);
+  const med = (a) => { const q = a.slice().sort((x, y) => x - y); return q[Math.floor((q.length - 1) / 2)]; };
+  return { m: ok.length ? med(ok.map((x) => +x[0] || 0)) : null, p: ok.length ? med(ok.map((x) => +x[1] || 0)) : null, n: ok.length, runs };
+}
+// Pillola della durata per elenco e routine
+// Durata grande con le unita' in piccolo: ~1<small>h</small>11, ~19<small>min</small>
+function rsDurBig(m) {
+  m = Math.max(0, Math.round(m));
+  return '~' + (m >= 60 ? Math.floor(m / 60) + '<small>h</small>' + String(m % 60).padStart(2, '0') : m + '<small>min</small>');
+}
+function rsDurPill(d) {
+  return d.m == null ? '<span class="rs-dur rs-new">da imparare</span>' : '<span class="rs-dur">~' + rsDur(d.m) + '</span>';
 }
 function rsWd(d) {
   return (d.getDay() + 6) % 7;
@@ -21202,10 +21227,16 @@ class RobotScheduleCard extends HTMLElement {
       const cur = R.find((r) => r.running);
       const pr = a.cleaning_progress != null ? Math.round(a.cleaning_progress) : null;
       const tit = v.state === 'returning' ? 'Torna in base' : v.state === 'paused' ? 'In pausa' : 'Sta pulendo';
+      // fine prevista: partenza annotata dal package + durata della routine
+      const ic = (h.states[RS_E.prog] && (h.states[RS_E.prog].attributes.in_corso || {})[this._robot]) || null;
+      const dc = cur ? rsDurata(h, this._robot, cur.id) : { m: null };
+      const da = ic && ic.da ? new Date(ic.da) : null;
+      const fine = da && !isNaN(da) && dc.m != null ? new Date(da.getTime() + dc.m * 60000) : null;
       return '<div class="rs-hero"><div class="rs-two"><div><div class="rs-k">' + tit + '</div><div class="rs-bigv">' + (pr != null ? pr + '<small>%</small>' : '—') + '</div></div>' +
         '<div><div class="rs-k">Routine</div><div class="rs-bigv rs-mid">' + mgddEsc(cur ? cur.n : 'Pulizia') + '</div></div></div>' +
         (pr != null ? '<div class="rs-tl"><div class="rs-tr"></div><div class="rs-tx" style="width:' + Math.max(2, Math.min(100, pr)) + '%"></div></div>' +
-          '<div class="rs-tls"><span>avanzamento dal robot</span><span><b>' + pr + '%</b></span></div>' : '') + '</div>';
+          '<div class="rs-tls"><span>avanzamento dal robot</span><span><b>' + pr + '%</b></span></div>' : '') +
+        (fine ? '<div class="rs-note">Partita alle ' + rsHm(da.getHours() * 60 + da.getMinutes()) + ': di solito rientra verso le <b>' + rsHm(fine.getHours() * 60 + fine.getMinutes()) + '</b> (~' + rsDur(dc.m) + ').</div>' : '') + '</div>';
     }
     // in attesa che la casa si svuoti
     const ids = lista.map((p) => p.id);
@@ -21219,7 +21250,8 @@ class RobotScheduleCard extends HTMLElement {
         '<div><div class="rs-k">Al massimo tra</div><div class="rs-bigv" data-cnt="' + Math.round((fino - now) / 60000) + '">' + rsDur((fino - now) / 60000) + '</div></div></div>' +
         '<div class="rs-meta"><span><b>' + mgddEsc(r ? r.n : p.n || 'Pulizia') + '</b></span><span class="rs-sp"></span><span>delle ' + mgddEsc(p.ora) + '</span></div>' +
         '<div class="rs-note">' + (c.nomi.length ? '<b>' + mgddEsc(c.nomi.join(' e ')) + '</b> in casa: parte' : 'Parte') + ' appena uscite; se non succede entro le ' + rsHm(fino.getHours() * 60 + fino.getMinutes()) + ' la salta.' +
-          (p.porta ? ' ' + rsPorta(h, p).txt.charAt(0).toUpperCase() + rsPorta(h, p).txt.slice(1) + '.' : '') + '</div>' +
+          (p.porta ? ' ' + rsPorta(h, p).txt.charAt(0).toUpperCase() + rsPorta(h, p).txt.slice(1) + '.' : '') +
+          (rsDurata(h, this._robot, p.r).m != null ? ' Se parte adesso, finisce verso le <b>' + rsHm(now.getHours() * 60 + now.getMinutes() + rsDurata(h, this._robot, p.r).m) + '</b>.' : '') + '</div>' +
         '<div class="rs-hact"><button data-act="now" data-id="' + mgddEsc(p.id) + '"' + (this._conf === 'now' ? ' class="rs-conf"' : '') + '>' + (this._conf === 'now' ? 'Conferma avvio' : 'Avvia ora') + '</button><button data-open="' + mgddEsc(p.id) + '">Modifica</button></div></div>';
     }
     const b = rsProssima(lista, D.saltate, D.rinvii, now);
@@ -21238,11 +21270,24 @@ class RobotScheduleCard extends HTMLElement {
     if (b.p.oggi) cond += '; non parte se oggi ha già pulito';
     if (b.p.porta) cond += '; ' + rsPorta(h, b.p).txt;
     if (b.tipo === 'rinvio') cond = 'Rimandata di un’ora dalla notifica. ' + cond;
-    return '<div class="rs-hero' + (b.p.casa !== 'parti' && c.n > 0 && b.k === 0 ? ' rs-wait' : '') + '"><div class="rs-two"><div><div class="rs-k">' + g + (b.p.casa === 'aspetta' && b.tipo === 'avvio' ? ' dalle' : ' alle') + '</div><div class="rs-bigv">' +
-      this._flap(rsHm(b.at.getHours() * 60 + b.at.getMinutes())) + '</div></div>' +
-      '<div><div class="rs-k">Tra</div><div class="rs-bigv" data-cnt="' + Math.round(tra) + '">' + rsDur(tra) + '</div></div></div>' +
+    // durata imparata: «Dura» al posto di «Tra», poi finisce verso / al piu' tardi
+    const du = rsDurata(h, this._robot, b.p.r);
+    const t0 = b.at.getHours() * 60 + b.at.getMinutes();
+    const asp = b.p.casa === 'aspetta' && b.tipo === 'avvio';
+    let fin = '';
+    if (du.m != null) {
+      const ff = rsFino(b.p);
+      const q = asp ? du.m / (ff - t0 + du.m) * 100 : 100;
+      fin = '<div class="rs-fin"><span>' + (b.k === 0 ? 'Parte tra ' + rsDur(tra) : 'Se parte alle ' + rsHm(t0)) + ' e finisce verso le <b>' + rsHm(t0 + du.m) + '</b></span></div>' +
+        (asp ? '<div class="rs-fin"><div class="rs-fbar"><i style="width:' + q.toFixed(1) + '%"></i><u style="left:' + q.toFixed(1) + '%"></u></div><span>al più tardi <b>' + rsHm(ff + du.m) + '</b></span></div>' : '');
+      cond += '. Durata da ' + du.n + (du.n === 1 ? ' pulizia' : ' pulizie') + (du.p ? ': pulisce ~' + rsDur(du.p) + ', il resto sono i ritorni in base a metà' : '');
+    }
+    return '<div class="rs-hero' + (b.p.casa !== 'parti' && c.n > 0 && b.k === 0 ? ' rs-wait' : '') + '"><div class="rs-two"><div><div class="rs-k">' + g + (asp ? ' dalle' : ' alle') + '</div><div class="rs-bigv">' +
+      this._flap(rsHm(t0)) + '</div></div>' +
+      (du.m != null ? '<div><div class="rs-k">Dura</div><div class="rs-bigv">' + rsDurBig(du.m) + '</div></div></div>'
+        : '<div><div class="rs-k">Tra</div><div class="rs-bigv" data-cnt="' + Math.round(tra) + '">' + rsDur(tra) + '</div></div></div>') +
       '<div class="rs-meta"><span><b>' + mgddEsc(r ? r.n : b.p.n || 'Routine ' + b.p.r) + '</b></span><span class="rs-sp"></span><span>' + rsGiorni(b.p.days) + '</span></div>' +
-      '<div class="rs-note">' + cond + '.</div>' +
+      fin + '<div class="rs-note">' + cond + '.</div>' +
       '<div class="rs-hact">' + (b.tipo === 'avvio' ? '<button data-act="skip" data-k="' + mgddEsc(b.p.id + '@' + b.giorno) + '">Salta questa</button>' : '') +
       '<button data-open="' + mgddEsc(b.p.id) + '">Modifica</button>' +
       '<button data-act="now" data-id="' + mgddEsc(b.p.id) + '"' + (this._conf === 'now' ? ' class="rs-conf"' : '') + '>' + (this._conf === 'now' ? 'Conferma avvio' : 'Avvia ora') + '</button></div></div>';
@@ -21260,17 +21305,22 @@ class RobotScheduleCard extends HTMLElement {
     const A = RS_A;
     const S = 17 * 60; // 6..23
     const pc = (m) => (Math.max(0, Math.min(S, m - A)) / S * 100).toFixed(2) + '%';
-    let h = '<div class="rs-c"><div class="rs-lbl">La settimana<small>a righe: aspetta che usciate</small></div><div class="rs-wk">';
+    let h = '<div class="rs-c"><div class="rs-lbl">La settimana<small>pieno: pulizia · righe: attesa</small></div><div class="rs-wk">';
     for (let d = 0; d < 7; d++) {
       let bl = '';
       lista.filter((p) => (p.days || []).indexOf(d) >= 0).forEach((p) => {
         const t = rsMin(p.ora);
         const asp = p.casa === 'aspetta';
+        const du = rsDurata(this._hass, this._robot, p.r);
+        const L = du.m != null ? du.m : RS_SLOT;
         const f = asp ? rsFino(p) : t;
-        const past = d < oggi || (d === oggi && f < nowM);
+        const past = d < oggi || (d === oggi && f + (du.m || 0) < nowM);
+        // attesa: la fascia arriva a fine attesa + durata, la parte piena e' la pulizia
+        const fw = asp && du.m != null ? f + du.m : f;
         bl += asp
-          ? '<i class="rs-wu' + (p.on ? '' : ' rs-off') + (past && p.on ? ' rs-past' : '') + '" style="left:' + pc(t) + ';width:calc(' + pc(f) + ' - ' + pc(t) + ')"><i></i></i>'
-          : '<i class="rs-wb' + (p.on ? '' : ' rs-off') + (past && p.on ? ' rs-past' : '') + '" style="left:' + pc(t) + ';width:' + (RS_SLOT / S * 100).toFixed(2) + '%"></i>';
+          ? '<i class="rs-wu' + (p.on ? '' : ' rs-off') + (past && p.on ? ' rs-past' : '') + '" style="left:' + pc(t) + ';width:calc(' + pc(fw) + ' - ' + pc(t) + ')"><i' +
+            (du.m != null ? ' style="width:' + (du.m / Math.max(1, fw - t) * 100).toFixed(1) + '%"' : '') + '></i></i>'
+          : '<i class="rs-wb' + (p.on ? '' : ' rs-off') + (du.m == null ? ' rs-est' : '') + (past && p.on ? ' rs-past' : '') + '" style="left:' + pc(t) + ';width:' + (L / S * 100).toFixed(2) + '%"></i>';
       });
       h += '<span class="rs-d' + (d === oggi ? ' rs-today' : '') + '">' + RS_DN[d] + '</span><div class="rs-trk' + (d === oggi ? ' rs-today' : '') + '"><i class="rs-wn" style="left:' + pc(22 * 60) + ';right:0"></i>' + bl +
         (d === oggi && nowM >= A && nowM <= A + S ? '<i class="rs-wnow" style="left:' + pc(nowM) + '"></i>' : '') + '</div>';
@@ -21298,13 +21348,34 @@ class RobotScheduleCard extends HTMLElement {
       const nome = r ? r.n : (p.n || 'Routine ' + p.r) + ' (non più nell’app)';
       h += '<div class="rs-sc' + (p.on ? ' rs-on' : '') + '" data-open="' + mgddEsc(p.id) + '" role="button" tabindex="0">' +
         '<span class="rs-ic2">' + ldIco(r ? r.ic : 'help-circle-outline') + '</span><span class="rs-tm' + (p.casa === 'aspetta' ? ' rs-rg' : '') + '">' + mgddEsc(rsQuandoBreve(p)) + '</span>' +
-        '<span class="rs-itx"><b>' + mgddEsc(nome) + '</b><span>' + rsGiorni(p.days) + (p.casa === 'aspetta' ? ' · appena uscite' : p.casa === 'salta' ? ' · se siete fuori' : '') + (p.porta ? ' · porta camera' : r ? ' · ' + r.z : '') + '</span></span>' +
+        '<span class="rs-itx"><b>' + mgddEsc(nome) + '</b><span>' + rsGiorni(p.days) + ' · ' + rsDurPill(rsDurata(this._hass, this._robot, p.r)) + (p.casa === 'aspetta' ? ' · appena uscite' : p.casa === 'salta' ? ' · se siete fuori' : '') + (p.porta ? ' · porta camera' : r ? ' · ' + r.z : '') + '</span></span>' +
         '<button class="rs-swi" data-sw="' + mgddEsc(p.id) + '" role="switch" aria-checked="' + !!p.on + '" aria-label="Attiva ' + mgddEsc(nome) + '"></button></div>';
     });
     h += '<button class="rs-add" data-act="new"' + (R.length ? '' : ' disabled') + '>' + ldIco('plus') + 'Nuova pulizia</button>' +
       (R.length ? '' : '<div class="rs-note">Il robot non ha routine: creale nell’app Dreame e premi «Ricarica scorciatoie».</div>') + '</div>' +
-      '<div class="rs-note rs-foot">Parte da HA all’ora scelta con la routine dell’app; con «Aspetta», appena uscite entro l’ora di fine. Le durate compariranno quando ci sarà lo storico delle pulizie.</div></div>';
+      this._quanto(R) +
+      '<div class="rs-note rs-foot">Parte da HA all’ora scelta con la routine dell’app; con «Aspetta», appena uscite entro l’ora di fine. Le durate le impara da ogni pulizia completa, anche quelle partite dall’app: dalla partenza al rientro in base, senza lavaggio finale dei panni e asciugatura.</div></div>';
     return h;
+  }
+
+  // «Quanto ci mette»: per ogni routine le ultime pulizie e la durata usata
+  _quanto(R) {
+    if (!R.length) return '';
+    let h = '<div class="rs-c"><div class="rs-lbl">Quanto ci mette<small>' + mgddEsc(this._robNome(this._rob())) + '</small></div>';
+    R.forEach((x) => {
+      const d = rsDurata(this._hass, this._robot, x.id);
+      const ul = d.runs.slice(0, RS_N).reverse();
+      const mx = Math.max(1, ...ul.map((a) => +a[0] || 0));
+      let bars = '';
+      for (let i = 0; i < RS_N; i++) {
+        const a = ul[i];
+        bars += a ? '<i class="' + (!a[2] ? 'rs-x' : +a[0] === d.m ? 'rs-med' : '') + '" style="height:' + Math.max(3, (+a[0] || 0) / mx * 22).toFixed(1) + 'px" title="' + (+a[0] || 0) + ' min' + (a[2] ? '' : ' (interrotta, non conta)') + '"></i>' : '<i class="rs-no"></i>';
+      }
+      h += '<div class="rs-lr"><span class="rs-ic2">' + ldIco(x.ic) + '</span><span class="rs-lt"><b>' + mgddEsc(x.n) + '</b><span>' +
+        (d.m == null ? (d.runs.length ? 'nessuna pulizia completa' : 'mai vista pulire') : d.n + ' di ' + RS_N + ' pulizie · pulisce ~' + rsDur(d.p)) + '</span><span class="rs-runs">' + bars + '</span></span>' +
+        '<span class="rs-lv"><b>' + (d.m == null ? '—' : '~' + rsDur(d.m)) + '</b><span>' + (d.m == null ? 'da imparare' : 'fino in base') + '</span></span></div>';
+    });
+    return h + '<div class="rs-note">Barretta piena: il valore usato (quello di mezzo). Arancio: pulizia interrotta, non conta. Riquadri vuoti: pulizie che mancano per arrivare a ' + RS_N + '. Le pulizie di prima del 10/12 non contano: la cronologia del robot non dice quale routine erano.</div></div>';
   }
 
   _prossimaEd(t) {
@@ -21324,6 +21395,8 @@ class RobotScheduleCard extends HTMLElement {
     const r = R.find((x) => x.id === ed.r);
     const pc = (m) => (Math.max(0, Math.min(RS_S, m - RS_A)) / RS_S * 100).toFixed(2) + '%';
     const asp = ed.casa === 'aspetta';
+    const du = ed.r != null ? rsDurata(this._hass, rob.entity, ed.r) : { m: null, n: 0 };
+    const L = du.m != null ? du.m : RS_SLOT;
     const condV = [ed.porta ? 'porta camera' : '', ed.oggi ? 'una al giorno' : '', ed.avv ? 'avviso prima' : ''].filter(Boolean).join(', ') || 'nessuna';
     const sensori = Object.keys(this._hass.states).filter((id) => id.indexOf('binary_sensor.') === 0 &&
       ['door', 'opening', 'window', 'garage_door'].indexOf(this._hass.states[id].attributes.device_class) >= 0)
@@ -21337,9 +21410,15 @@ class RobotScheduleCard extends HTMLElement {
     const busy = this._busy === 'salva';
     let h = '<div class="rs"><div class="rs-bar"><button class="rs-back" data-act="lista" aria-label="Torna all’elenco">' + ldIco('chevron-left') + '</button><h1>' + (ed.id ? 'Modifica pulizia' : 'Nuova pulizia') + '</h1></div>' +
       '<div class="rs-pills"><span class="rs-pill rs-pp"><i></i>' + mgddEsc(this._robNome(rob)) + '</span><span class="rs-pill rs-pn"><i></i>' + rsGiorni(ed.days) + (asp ? ' dalle ' + rsHm(ed.t) + ' fino alle ' + rsHm(ed.f) : ' alle ' + rsHm(ed.t)) + '</span></div>' +
-      '<div class="rs-c"><div class="rs-lbl">Cosa<small>le routine dell’app</small></div><div class="rs-rgr">' +
-      R.map((x) => '<button class="rs-rt' + (x.id === ed.r ? ' rs-sel' : '') + '" data-r="' + x.id + '"><span class="rs-ic">' + ldIco(x.ic) + '</span><b>' + mgddEsc(x.n) + '</b><span>' + x.z + '</span></button>').join('') +
-      '</div><div class="rs-note">' + (r ? mgddEsc(r.n) + ': ' + r.z + ' · ' + r.modo + (r.passate > 1 ? ' · ' + r.passate + ' passate' : '') + '.' : 'Scegli una routine.') + '</div></div>' +
+      '<div class="rs-c"><div class="rs-lbl">Cosa<small>quanto ci mette ognuna</small></div><div class="rs-rgr">' +
+      R.map((x) => {
+        const q = rsDurata(this._hass, rob.entity, x.id);
+        return '<button class="rs-rt' + (x.id === ed.r ? ' rs-sel' : '') + '" data-r="' + x.id + '"><span class="rs-ic">' + ldIco(x.ic) + '</span><b>' + mgddEsc(x.n) + '</b><span>' + x.z + '</span>' +
+          (q.m == null ? '<span class="rs-dm rs-new">da imparare</span>'
+            : '<span class="rs-dm">~' + rsDur(q.m) + '<span class="rs-dots">' + Array.from({ length: RS_N }, (_, i) => '<i' + (i < q.n ? ' class="rs-on"' : '') + '></i>').join('') + '</span></span>') + '</button>';
+      }).join('') +
+      '</div><div class="rs-note">' + (r ? mgddEsc(r.n) + ': ' + r.z + ' · ' + r.modo + (r.passate > 1 ? ' · ' + r.passate + ' passate' : '') +
+        (du.m != null ? ' · ~' + rsDur(du.m) + ' fino al rientro (' + du.n + ' di ' + RS_N + ' pulizie viste).' : '. Non l’ho ancora vista pulire: uso un blocco di ' + RS_SLOT + ' minuti.') : 'Scegli una routine.') + '</div></div>' +
       '<div class="rs-c"><div class="rs-lbl">Giorni<small>' + rsGiorni(ed.days) + '</small></div><div class="rs-days">' +
       RS_DN.map((d, i) => '<button class="rs-dy' + (ed.days.indexOf(i) >= 0 ? ' rs-on' : '') + '" data-day="' + i + '" aria-pressed="' + (ed.days.indexOf(i) >= 0) + '" aria-label="' + RS_DF[i] + '">' + d + '</button>').join('') + '</div>' +
       this._seg('preset', [{ v: 'feriali', l: 'Lun–Ven' }, { v: 'weekend', l: 'Weekend' }, { v: 'tutti', l: 'Ogni giorno' }], preset) + '</div>' +
@@ -21351,12 +21430,17 @@ class RobotScheduleCard extends HTMLElement {
         ? '<i class="rs-rsel" style="left:' + pc(ed.t) + ';width:calc(' + pc(ed.f) + ' - ' + pc(ed.t) + ')"></i>' +
           '<i class="rs-hd" data-h="t" tabindex="0" role="slider" aria-label="Dalle" aria-valuetext="' + rsHm(ed.t) + '" style="left:' + pc(ed.t) + '"></i>' +
           '<i class="rs-hd rs-end" data-h="f" tabindex="0" role="slider" aria-label="Fino alle" aria-valuetext="' + rsHm(ed.f) + '" style="left:' + pc(ed.f) + '"></i>'
-        : '<div class="rs-blk" data-blk tabindex="0" role="slider" aria-label="Ora di partenza" aria-valuetext="' + rsHm(ed.t) + '" style="left:' + pc(ed.t) + ';width:' + (RS_SLOT / RS_S * 100).toFixed(2) + '%"></div>') + '</div>' +
-      '<div class="rs-big2"><div><span>' + (asp ? 'Dalle' : 'Parte alle') + '</span><b data-q="s">' + rsHm(ed.t) + '</b></div>' +
-      (asp ? '<div><span>Fino alle</span><b data-q="f">' + rsHm(ed.f) + '</b></div>' : '<div><span>La prossima</span><b data-q="e">' + this._prossimaEd(ed.t) + '</b></div>') + '</div>' +
+        : '<div class="rs-blk' + (du.m == null ? ' rs-est' : '') + '" data-blk tabindex="0" role="slider" aria-label="Ora di partenza" aria-valuetext="' + rsHm(ed.t) + '" style="left:' + pc(ed.t) + ';width:' + (Math.min(L, RS_A + RS_S - ed.t) / RS_S * 100).toFixed(2) + '%"></div>') + '</div>' +
+      (asp
+        ? '<div class="rs-big2"><div><span>Dalle</span><b data-q="s">' + rsHm(ed.t) + '</b></div><div><span>Fino alle</span><b data-q="f">' + rsHm(ed.f) + '</b></div></div>'
+        : '<div class="rs-big2 rs-big3"><div><span>Parte alle</span><b data-q="s">' + rsHm(ed.t) + '</b></div><div><span>Dura</span><b>' + (du.m != null ? '~' + rsDur(du.m) : '—') + '</b></div>' +
+          '<div><span>Finisce verso</span><b data-q="fin">' + (du.m != null ? rsHm(ed.t + du.m) : '—') + '</b></div></div>') +
       '<div class="rs-nudge"><button data-t="-15">−15 min</button><button data-t="15">+15 min</button></div>' +
-      '<div class="rs-note">' + (asp ? 'Alle ' + rsHm(ed.t) + ', se la casa è vuota parte subito; se ci siete aspetta che usciate. Dopo le ' + rsHm(ed.f) + ' per quel giorno la salta. La prossima: <b data-q="e">' + this._prossimaEd(ed.t) + '</b>.'
-        : ed.casa === 'salta' ? 'Se all’ora giusta c’è qualcuno, quella pulizia salta.' : 'Parte all’ora giusta, anche con voi in casa.') + '</div></div>' +
+      '<div class="rs-note">' + (asp ? 'Alle ' + rsHm(ed.t) + ', se la casa è vuota parte subito; se ci siete aspetta che usciate. Dopo le ' + rsHm(ed.f) + ' per quel giorno la salta.' +
+          (du.m != null ? ' Dura ~' + rsDur(du.m) + ': se parte subito finisce verso le <b data-q="fin">' + rsHm(ed.t + du.m) + '</b>, al più tardi verso le <b data-q="lt">' + rsHm(ed.f + du.m) + '</b>.' : '') +
+          ' La prossima: <b data-q="e">' + this._prossimaEd(ed.t) + '</b>.'
+        : (ed.casa === 'salta' ? 'Se all’ora giusta c’è qualcuno, quella pulizia salta.' : 'Parte all’ora giusta, anche con voi in casa.') + ' La prossima: <b data-q="e">' + this._prossimaEd(ed.t) + '</b>.' +
+          (du.m == null ? ' La durata comparirà dopo la prima pulizia completa di questa routine.' : '')) + '</div></div>' +
       '<div class="rs-c">' +
       '<button class="rs-exh" data-act="cond" aria-expanded="' + !!this._open + '"><span class="rs-kk">Condizioni</span><span class="rs-v">' + condV + '</span><span class="rs-ar">' + ldIco('chevron-down') + '</span></button>' +
       (this._open ? '<div class="rs-exb">' +
@@ -21393,7 +21477,8 @@ class RobotScheduleCard extends HTMLElement {
         root.querySelectorAll(':scope > *').forEach((el, i) => el.animate([{ opacity: 0, transform: 'translateY(14px)' }, { opacity: 1, transform: 'none' }],
           { duration: 460, delay: Math.min(i, 10) * 45, easing: ease, fill: 'backwards' }));
         root.querySelectorAll('.rs-wb,.rs-wu').forEach((b, i) => b.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: 520, delay: 200 + i * 55, easing: ease, fill: 'backwards' }));
-        root.querySelectorAll('.rs-tx').forEach((x) => x.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: 800, delay: 250, easing: ease, fill: 'backwards' }));
+        root.querySelectorAll('.rs-tx,.rs-fbar i').forEach((x) => x.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: 800, delay: 250, easing: ease, fill: 'backwards' }));
+        root.querySelectorAll('.rs-runs i:not(.rs-no)').forEach((b, i) => b.animate([{ transform: 'scaleY(0)' }, { transform: 'none' }], { duration: 420, delay: 300 + Math.min(i, 20) * 25, easing: bounce, fill: 'backwards' }));
         const cn = root.querySelector('[data-cnt]');
         if (cn) {
           const v = +cn.getAttribute('data-cnt');
@@ -21704,6 +21789,13 @@ class RobotScheduleCard extends HTMLElement {
       if (rs) { rs.style.left = pc(ed.t); rs.style.width = 'calc(' + pc(ed.f) + ' - ' + pc(ed.t) + ')'; }
       const q = this.querySelector(d.k === 'f' ? '[data-q=f]' : '[data-q=s]');
       if (q) q.textContent = rsHm(m);
+      const du = rsDurata(this._hass, this._robot, ed.r);
+      if (du.m != null) {
+        const fq = this.querySelector('[data-q=fin]');
+        const lq = this.querySelector('[data-q=lt]');
+        if (fq) fq.textContent = rsHm(ed.t + du.m);
+        if (lq) lq.textContent = rsHm(ed.f + du.m);
+      }
       return;
     }
     if (d.day) {
@@ -21717,6 +21809,10 @@ class RobotScheduleCard extends HTMLElement {
         const en = this.querySelector('[data-q=e]');
         if (s) s.textContent = rsHm(t);
         if (en) en.textContent = this._prossimaEd(t);
+        const du = rsDurata(this._hass, this._robot, this._ed.r);
+        const fq = this.querySelector('[data-q=fin]');
+        if (fq && du.m != null) fq.textContent = rsHm(t + du.m);
+        d.bl.style.width = (Math.min(du.m != null ? du.m : RS_SLOT, RS_A + RS_S - t) / RS_S * 100).toFixed(2) + '%';
       }
       return;
     }
@@ -21796,7 +21892,7 @@ const RS_STYLES = '<style>' +
   '.rsq .rs-k{font-size:10.5px;font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--rs-t2);}' +
   '.rsq .rs-bigv{font-size:36px;font-weight:800;letter-spacing:-1.3px;line-height:1.12;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
   '.rsq .rs-bigv.rs-mid{font-size:22px;letter-spacing:-.4px;margin-top:8px;}' +
-  '.rsq .rs-bigv small{font-size:15px;letter-spacing:0;font-weight:650;color:var(--rs-t2);margin-left:3px;}' +
+  '.rsq .rs-bigv small{font-size:15px;letter-spacing:0;font-weight:650;color:var(--rs-t2);margin:0 2px 0 3px;}' +
   '.rsq .rs-flap{display:inline-flex;perspective:300px;}.rsq .rs-flap span{display:inline-block;transform-origin:50% 60%;}' +
   '.rsq .rs-meta{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--rs-t2);margin-top:10px;padding:7px 9px;border-radius:10px;background:var(--rs-n);}' +
   '.rsq .rs-meta b{color:var(--rs-t1);}.rsq .rs-meta .rs-sp{flex:1;}' +
@@ -21843,7 +21939,7 @@ const RS_STYLES = '<style>' +
   '.rsq .rs-rt .rs-ic ha-icon{--mdc-icon-size:18px;width:18px;height:18px;}' +
   '.rsq .rs-rt.rs-sel .rs-ic{background:var(--rs-p);color:#fff;}' +
   '.rsq .rs-rt b{font-size:12px;font-weight:650;line-height:1.2;min-height:29px;display:flex;align-items:center;justify-content:center;}' +
-  '.rsq .rs-rt>span:last-child{display:block;font-size:10.5px;color:var(--rs-t2);white-space:nowrap;}' +
+  '.rsq .rs-rt>span:not(.rs-ic):not(.rs-dm){display:block;font-size:10.5px;color:var(--rs-t2);white-space:nowrap;}' +
   '.rsq .rs-days{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;margin-bottom:8px;}' +
   '.rsq .rs-dy{height:40px;border-radius:12px;border:1px solid var(--rs-div);background:var(--rs-n);font-size:13px;font-weight:650;color:var(--rs-t2);cursor:pointer;transition:background .25s,color .25s,border-color .25s;}' +
   '.rsq .rs-dy.rs-on{background:var(--rs-p);border-color:var(--rs-p);color:#fff;}' +
@@ -21852,14 +21948,39 @@ const RS_STYLES = '<style>' +
   '.rsq .rs-dn{position:absolute;top:0;bottom:0;background:var(--rs-night);}' +
   '.rsq .rs-dtk{position:absolute;top:5px;height:32px;width:1px;background:var(--rs-div);}' +
   '.rsq .rs-dtl{position:absolute;top:41px;font-size:10px;color:var(--rs-t3);transform:translateX(-50%);}' +
-  '.rsq .rs-blk{position:absolute;top:5px;height:32px;min-width:18px;border-radius:9px;background:linear-gradient(90deg,var(--rs-p),var(--rs-q));box-shadow:0 4px 14px rgba(11,135,147,.35);cursor:grab;touch-action:none;transition:left .45s cubic-bezier(.34,1.4,.64,1),transform .15s;}' +
+  '.rsq .rs-blk{position:absolute;top:5px;height:32px;min-width:18px;border-radius:9px;background:linear-gradient(90deg,var(--rs-p),var(--rs-q));box-shadow:0 4px 14px rgba(11,135,147,.35);cursor:grab;touch-action:none;transition:left .45s cubic-bezier(.34,1.4,.64,1),width .5s cubic-bezier(.34,1.4,.64,1),transform .15s;}' +
   '.rsq .rs-blk::before,.rsq .rs-blk::after{content:"";position:absolute;top:9px;bottom:9px;width:3px;border-radius:2px;background:rgba(255,255,255,.6);}' +
   '.rsq .rs-blk::before{left:6px;}.rsq .rs-blk::after{right:6px;}' +
   '.rsq .rs-blk.rs-grab{transition:transform .15s;transform:scaleY(1.12);cursor:grabbing;}' +
   '.rsq .rs-wu{position:absolute;top:3px;bottom:3px;border-radius:4px;background:repeating-linear-gradient(135deg,var(--rs-pbd) 0 4px,transparent 4px 8px);border:1px solid var(--rs-pbd);transform-origin:left;}' +
-  '.rsq .rs-wu>i{position:absolute;left:0;top:0;bottom:0;width:6px;border-radius:3px;background:linear-gradient(180deg,var(--rs-p),var(--rs-q));}' +
+  '.rsq .rs-wu>i{position:absolute;left:0;top:0;bottom:0;width:6px;min-width:6px;border-radius:3px;background:linear-gradient(90deg,var(--rs-p),var(--rs-q));}' +
   '.rsq .rs-wu.rs-off{opacity:.35;}.rsq .rs-wu.rs-past{opacity:.35;}' +
   '.rsq .rs-tm.rs-rg{font-size:14px;}' +
+  // durate
+  '.rsq .rs-wb.rs-est{background:repeating-linear-gradient(90deg,var(--rs-p) 0 3px,transparent 3px 6px);border:1px solid var(--rs-pbd);}' +
+  '.rsq .rs-blk.rs-est{background:repeating-linear-gradient(90deg,var(--rs-p) 0 4px,var(--rs-q) 4px 8px);opacity:.75;}' +
+  '.rsq span.rs-dur{display:inline-block;font-size:10.5px;font-weight:700;border-radius:20px;padding:1px 7px;background:var(--rs-pbg);color:var(--rs-p2);vertical-align:1px;}' +
+  '.rsq span.rs-dur.rs-new{background:var(--rs-n);color:var(--rs-t3);}' +
+  '.rsq .rs-rt .rs-dm{display:block;margin-top:3px;font-size:10.5px;font-weight:700;color:var(--rs-p2);white-space:nowrap;}' +
+  '.rsq .rs-rt .rs-dm.rs-new{color:var(--rs-t3);font-weight:600;}' +
+  '.rsq .rs-dots{display:inline-flex;gap:3px;margin-left:4px;vertical-align:1px;}.rsq .rs-dots i{width:6px;height:6px;border-radius:50%;background:var(--rs-div);}.rsq .rs-dots i.rs-on{background:var(--rs-p);}' +
+  '.rsq .rs-fin{display:flex;align-items:center;gap:8px;margin-top:9px;font-size:12.5px;color:var(--rs-t2);}.rsq .rs-fin b{color:var(--rs-t1);}' +
+  '.rsq .rs-fbar{flex:1;height:8px;border-radius:5px;background:var(--rs-n);position:relative;overflow:hidden;}' +
+  '.rsq .rs-fbar i{position:absolute;left:0;transform-origin:left;top:0;bottom:0;border-radius:5px;background:linear-gradient(90deg,var(--rs-p),var(--rs-q));}' +
+  '.rsq .rs-fbar u{position:absolute;top:0;bottom:0;right:0;border-radius:5px;background:repeating-linear-gradient(90deg,var(--rs-pbd) 0 3px,transparent 3px 6px);}' +
+  '.rsq .rs-big2.rs-big3{grid-template-columns:repeat(3,minmax(0,1fr));}' +
+  '.rsq .rs-lr{display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:10px;align-items:center;padding:9px 0;border-top:1px solid var(--rs-div);}' +
+  '.rsq .rs-lbl+.rs-lr{border-top:0;padding-top:2px;}' +
+  '.rsq .rs-lr .rs-ic2{background:var(--rs-pbg);color:var(--rs-p2);}' +
+  '.rsq .rs-lt b{display:block;font-size:13px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+  '.rsq .rs-lt>span:not(.rs-runs){display:block;font-size:11.3px;color:var(--rs-t2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+  '.rsq .rs-lv{text-align:right;}.rsq .rs-lv b{display:block;font-size:17px;font-weight:750;letter-spacing:-.4px;white-space:nowrap;}' +
+  '.rsq .rs-lv span{display:block;font-size:10.5px;color:var(--rs-t3);white-space:nowrap;}' +
+  '.rsq .rs-runs{display:flex;align-items:flex-end;gap:3px;height:22px;margin-top:5px;}' +
+  '.rsq .rs-runs i{width:9px;border-radius:2px 2px 1px 1px;background:var(--rs-pbd);transform-origin:bottom;}' +
+  '.rsq .rs-runs i.rs-med{background:linear-gradient(180deg,var(--rs-p),var(--rs-q));}' +
+  '.rsq .rs-runs i.rs-x{background:var(--rs-a);}' +
+  '.rsq .rs-runs i.rs-no{height:22px;border:1px dashed var(--rs-div);background:none;}' +
   '.rsq .rs-lbl2{margin:2px 0 6px;}' +
   '.rsq .rs-day2{margin-top:10px;}' +
   '.rsq .rs-rsel{position:absolute;top:5px;height:32px;border-radius:9px;background:repeating-linear-gradient(135deg,var(--rs-pbg) 0 6px,transparent 6px 12px),var(--rs-pbg);box-shadow:inset 0 0 0 1px var(--rs-pbd);}' +
