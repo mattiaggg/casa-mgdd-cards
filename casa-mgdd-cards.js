@@ -14,7 +14,7 @@
  * casa-mgdd-purifier-tile-card, casa-mgdd-temperature-card,
  * casa-mgdd-robot-schedule-card, casa-mgdd-schedules-card.
  *
- * Version: 1.125.0
+ * Version: 1.125.1
  */
 
 // Inter, chiesto una volta sola per pagina.
@@ -20954,12 +20954,6 @@ function rsFino(p) {
   const f = p.fino ? rsMin(p.fino) : t + 180;
   return Math.min(RS_FMAX, Math.max(t + 30, f));
 }
-// "14:00" oppure "06–14" se aspetta che usciate
-function rsQuandoBreve(p) {
-  if (p.casa !== 'aspetta') return p.ora;
-  const h = (m) => (m % 60 ? rsHm(m) : String(Math.floor(m / 60)).padStart(2, '0'));
-  return h(rsMin(p.ora)) + '–' + h(rsFino(p));
-}
 // Stato della porta della camera per una pulizia con `porta`: {ok, txt}
 function rsPorta(hass, p) {
   if (!p.porta) return null;
@@ -21347,7 +21341,7 @@ class RobotScheduleCard extends HTMLElement {
       const r = R.find((x) => x.id === Number(p.r));
       const nome = r ? r.n : (p.n || 'Routine ' + p.r) + ' (non più nell’app)';
       h += '<div class="rs-sc' + (p.on ? ' rs-on' : '') + '" data-open="' + mgddEsc(p.id) + '" role="button" tabindex="0">' +
-        '<span class="rs-ic2">' + ldIco(r ? r.ic : 'help-circle-outline') + '</span><span class="rs-tm' + (p.casa === 'aspetta' ? ' rs-rg' : '') + '">' + mgddEsc(rsQuandoBreve(p)) + '</span>' +
+        '<span class="rs-ic2">' + ldIco(r ? r.ic : 'help-circle-outline') + '</span><span class="rs-tm">' + mgddEsc(p.ora) + '</span>' +
         '<span class="rs-itx"><b>' + mgddEsc(nome) + '</b><span>' + rsGiorni(p.days) + ' · ' + rsDurPill(rsDurata(this._hass, this._robot, p.r)) + (p.casa === 'aspetta' ? ' · appena uscite' : p.casa === 'salta' ? ' · se siete fuori' : '') + (p.porta ? ' · porta camera' : r ? ' · ' + r.z : '') + '</span></span>' +
         '<button class="rs-swi" data-sw="' + mgddEsc(p.id) + '" role="switch" aria-checked="' + !!p.on + '" aria-label="Attiva ' + mgddEsc(nome) + '"></button></div>';
     });
@@ -21955,7 +21949,6 @@ const RS_STYLES = '<style>' +
   '.rsq .rs-wu{position:absolute;top:3px;bottom:3px;border-radius:4px;background:repeating-linear-gradient(135deg,var(--rs-pbd) 0 4px,transparent 4px 8px);border:1px solid var(--rs-pbd);transform-origin:left;}' +
   '.rsq .rs-wu>i{position:absolute;left:0;top:0;bottom:0;width:6px;min-width:6px;border-radius:3px;background:linear-gradient(90deg,var(--rs-p),var(--rs-q));}' +
   '.rsq .rs-wu.rs-off{opacity:.35;}.rsq .rs-wu.rs-past{opacity:.35;}' +
-  '.rsq .rs-tm.rs-rg{font-size:14px;}' +
   // durate
   '.rsq .rs-wb.rs-est{background:repeating-linear-gradient(90deg,var(--rs-p) 0 3px,transparent 3px 6px);border:1px solid var(--rs-pbd);}' +
   '.rsq .rs-blk.rs-est{background:repeating-linear-gradient(90deg,var(--rs-p) 0 4px,var(--rs-q) 4px 8px);opacity:.75;}' +
