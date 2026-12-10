@@ -87,7 +87,7 @@
     st[AQ] = { state: rob, attributes: { friendly_name: 'Aqua20 Pro Ultra', battery: rob === 'cleaning' ? 74 : 100, cleaning_progress: rob === 'cleaning' ? 42 : 0,
       shortcuts: Object.fromEntries(Object.entries(SC_AQ).map(([k, v]) => [k, Object.assign({}, v, { running: rob === 'cleaning' && k === '35' })])) } };
     st[L20] = { state: 'docked', attributes: { friendly_name: 'DreameBot L20', battery: 100, shortcuts: SC_L20 } };
-    st['sensor.robot_programmazioni'] = { state: String(prog.filter((p) => p.on).length), attributes: { programmazioni: prog, saltate, attese, rinvii, aggiornato: new Date().toISOString() + Math.random() } };
+    st['sensor.programmazioni'] = { state: String(prog.filter((p) => p.on).length), attributes: { programmazioni: prog, saltate, attese, rinvii, aggiornato: new Date().toISOString() + Math.random() } };
     if (porta !== 'none') st['binary_sensor.porta_camera_contact'] = { state: porta, attributes: { friendly_name: 'Porta interna Camera', device_class: 'door' } };
     st['binary_sensor.porta_ingresso'] = { state: 'off', attributes: { friendly_name: 'Porta Ingresso', device_class: 'door' } };
     st['zone.home'] = { state: String(casa), attributes: {} };

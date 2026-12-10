@@ -12,9 +12,9 @@
  * casa-mgdd-quick-actions-card, casa-mgdd-scenes-card,
  * casa-mgdd-laundry-program-card, casa-mgdd-laundry-tile-card,
  * casa-mgdd-purifier-tile-card, casa-mgdd-temperature-card,
- * casa-mgdd-robot-schedule-card.
+ * casa-mgdd-robot-schedule-card, casa-mgdd-schedules-card.
  *
- * Version: 1.123.0
+ * Version: 1.124.1
  */
 
 // Inter, chiesto una volta sola per pagina.
@@ -20891,8 +20891,9 @@ window.customCards.push({
 // dell'utente); la settimana segna con un blocco chi parte a un'ora e con una fascia a righe
 // chi aspetta che usciate (dall'ora di inizio a quella di fine).
 //
-// Pezzi in HA (package robot + script + automazione):
-//   sensor.robot_programmazioni   attributi programmazioni, saltate, attese, rinvii, eventi
+// Pezzi in HA (package programmazioni + script + automazione; fino al 2026-12-10 package robot):
+//   sensor.programmazioni         attributi programmazioni (con `tipo`, qui solo robot), saltate,
+//                                 attese, rinvii, eseguito, eventi
 //   script.robot_programmazione   op salva {v, lista} | salta {chiave id@AAAA-MM-GG}
 //   script.robot_programmazione_avvia  {id, forza} (Avvia ora: forza = niente controlli
 //                                 su casa e "una al giorno"; robot in base resta obbligatorio)
@@ -20910,7 +20911,7 @@ window.customCards.push({
 //   persons: [person.a, ...]    (chi e' in casa, solo per le scritte)
 // Banco: dev/robot-programmazione.html.
 
-const RS_E = { prog: 'sensor.robot_programmazioni', home: 'zone.home' };
+const RS_E = { prog: 'sensor.programmazioni', home: 'zone.home' };
 const RS_DN = ['L', 'M', 'M', 'G', 'V', 'S', 'D'];
 const RS_DL = ['lun.', 'mar.', 'mer.', 'gio.', 'ven.', 'sab.', 'dom.'];
 const RS_DF = ['Lunedì', 'Martedì', 'Mercoledì', 'Giovedì', 'Venerdì', 'Sabato', 'Domenica'];
@@ -21287,7 +21288,7 @@ class RobotScheduleCard extends HTMLElement {
       this._pills() +
       (this.config.robots.length > 1 ? this._seg('robot', this.config.robots.map((r) => ({ v: r.entity, l: this._robNome(r) })), this._robot) : '');
     if (!D.ok) {
-      return h + '<div class="rs-c"><div class="rs-empty"><b>Manca il sensore delle programmazioni</b>Serve <code>' + RS_E.prog + '</code> dal package robot.</div></div></div>';
+      return h + '<div class="rs-c"><div class="rs-empty"><b>Manca il sensore delle programmazioni</b>Serve <code>' + RS_E.prog + '</code> dal package programmazioni.</div></div></div>';
     }
     h += this._hero(lista, R) + this._week(lista) +
       '<div class="rs-c"><div class="rs-lbl">Pulizie<small>' + lista.filter((p) => p.on).length + ' attive su ' + lista.length + '</small></div>';
@@ -21908,5 +21909,502 @@ customElements.define('casa-mgdd-robot-schedule-card', RobotScheduleCard);
 window.customCards.push({
   type: 'casa-mgdd-robot-schedule-card',
   name: 'Casa MGDD Pulizie programmate robot',
-  description: 'Programma le pulizie dei robot Dreame da HA: routine dell’app, giorni, ora, condizioni (casa vuota, una al giorno, avviso). Usa sensor.robot_programmazioni e script.robot_programmazione del package robot. Per una vista panel.',
+  description: 'Programma le pulizie dei robot Dreame da HA: routine dell’app, giorni, ora, condizioni (casa vuota, una al giorno, avviso). Usa sensor.programmazioni (package programmazioni) e script.robot_programmazione. Per una vista panel.',
+});
+
+// ============================================================================
+// casa-mgdd-schedules-card — Programmazioni: tutte le partenze in una vista
+// ============================================================================
+// Vista unica delle programmazioni di casa (2026-12-10), divise per tipologia, con il
+// link alla pagina dove ognuna si programma (le pagine restano quelle di sempre).
+// Mockup approvato: docs/mockup-programmazioni-2026-12-10.html (cartella HA).
+// Dati:
+//   sensor.programmazioni (package programmazioni): programmazioni ricorrenti con `tipo`
+//     (robot oggi, clima e luci quando ci saranno), saltate, attese, rinvii;
+//   lavatrice AEG (LP_E): compare solo da collegata e in Delayed Start. Scollegata i
+//     sensori restano fermi: se l'ultimo stato era Delayed Start si dice che non si sa.
+// Le durate dei robot non ci sono (come nella loro pagina): sulle strisce sono tacche.
+// Colori: petrolio robot, viola lavatrice, blu condizionatori, ambra le attese.
+//
+// Config:
+//   layout: pagina (default, per una vista panel) | tile (per la home: tocco -> `vista`)
+//   vista: /lovelace/programmazioni          (dove porta la tile)
+//   robots: [{entity, name}]                  (per dire "L20 Ultra: nessuna")
+//   link: {robot, lavatrice, clima}           (pagine di programmazione, hanno un default)
+// Il gruppo dei condizionatori compare quando c'e' almeno una programmazione `clima`.
+// Banco: dev/programmazioni.html.
+
+const PZ_T = {
+  robot: { n: 'Robot', ic: 'robot-vacuum', go: 'Pulizie programmate', link: '/lovelace/robot-programmazione' },
+  clima: { n: 'Condizionatori', ic: 'air-conditioner', go: 'Programmazione clima', link: '/lovelace/clima-programmazione' },
+  lavatrice: { n: 'Lavatrice', ic: 'washing-machine', go: 'Programma lavaggio', link: '/lovelace/lavatrici-programma' },
+};
+const PZ_ORD = ['robot', 'clima', 'lavatrice'];
+const PZ_GG = ['Lun', 'Mar', 'Mer', 'Gio', 'Ven', 'Sab', 'Dom'];
+const PZ_CAT = { vacuum: 'robot', climate: 'clima', light: 'luci' };
+
+function pzK(at, now) {
+  const t0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((new Date(at.getFullYear(), at.getMonth(), at.getDate()) - t0) / 864e5);
+}
+function pzGiorno(k, at) {
+  return k === 0 ? 'Oggi' : k === 1 ? 'Domani' : PZ_GG[rsWd(at)] + ' ' + at.getDate();
+}
+function pzHm(d) {
+  return rsHm(d.getHours() * 60 + d.getMinutes());
+}
+function pzTra(min) {
+  min = Math.max(0, Math.round(min));
+  if (min < 60) return 'tra ' + min + ' min';
+  if (min < 1440) return 'tra ' + Math.floor(min / 60) + ' h' + (min % 60 ? ' ' + (min % 60) + ' min' : '');
+  return 'tra ' + Math.round(min / 1440) + ' g';
+}
+function pzCat(p) {
+  return p.tipo || PZ_CAT[String(p.v || '').split('.')[0]] || 'altro';
+}
+
+// Una partenza di una programmazione ricorrente.
+function pzEv(hass, p, at, now, rinvio) {
+  const cat = pzCat(p);
+  const s = hass.states[p.v];
+  const disp = p.rn || (s && s.attributes.friendly_name) || p.v || '';
+  let fine = null;
+  let sub = disp;
+  if (cat === 'robot') {
+    sub += p.casa === 'aspetta' ? ' · se siete in casa aspetta' : p.casa === 'salta' ? ' · se siete in casa salta' : '';
+  } else if (p.fino) {
+    const f = rsMin(p.fino);
+    fine = new Date(at.getFullYear(), at.getMonth(), at.getDate(), Math.floor(f / 60), f % 60);
+    if (fine <= at) fine = new Date(fine.getTime() + 864e5);
+    sub += ' · fino alle ' + p.fino;
+  }
+  if (rinvio) sub = 'Rimandata di un’ora · ' + sub;
+  return { cat, at, fine, k: pzK(at, now), n: p.n || 'Programmazione', sub, id: p.id };
+}
+
+// Lavatrice: {stato: prog|dubbio|spenta|nessuno|na, ev}
+function pzLavatrice(hass, now) {
+  const st = (id) => hass.states[id];
+  const v = (id) => (st(id) ? st(id).state : '');
+  if (!st(LP_E.conn) || !st(LP_E.stato)) return { stato: 'na' };
+  const m = lpStato(hass);
+  if (!m.conn) return { stato: m.stato === 'Delayed Start' ? 'dubbio' : 'spenta' };
+  if (m.stato !== 'Delayed Start') return { stato: 'nessuno' };
+  // durante l'attesa starttime conta i minuti alla partenza (dal suo ultimo aggiornamento)
+  const r = st(LP_E.ritardo);
+  const base = r && r.last_updated ? new Date(r.last_updated).getTime() : now.getTime();
+  // al minuto piu' vicino: last_updated ha i secondi, starttime no
+  let at = new Date(Math.round((base + m.rit * 60000) / 60000) * 60000);
+  if (at < now) at = new Date(now.getTime());
+  const fine = m.tte ? new Date(at.getTime() + m.tte * 60000) : null;
+  const p = lpProg(v(LP_E.prog));
+  const t = parseInt(v(LP_E.temp), 10);
+  const sp = parseInt(v(LP_E.spin), 10);
+  const n = (p ? p.n : 'Lavaggio') + (!isNaN(t) ? ' ' + t + '°' : v(LP_E.temp) === 'Cold' ? ' a freddo' : '') + (sp > 0 ? ' · ' + sp + ' giri' : '');
+  const sub = (fine ? 'Finisce ' + pzGiorno(pzK(fine, now), fine).toLowerCase() + ' alle ' + pzHm(fine) + ' · ' : '') + 'impostato nella lavatrice';
+  return { stato: 'prog', ev: { cat: 'lavatrice', at, fine, k: pzK(at, now), n, sub, id: 'lavatrice' } };
+}
+
+// Tutto quello che parte nei prossimi 7 giorni, in ordine, piu' le attese in corso.
+function pzDati(hass, now) {
+  const D = rsDati(hass);
+  const ev = [];
+  const t0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  D.prog.forEach((p) => {
+    if (!p.on || !p.days || !p.days.length) return;
+    const m = rsMin(p.ora);
+    for (let k = 0; k < 7; k++) {
+      const at = new Date(t0.getFullYear(), t0.getMonth(), t0.getDate() + k, Math.floor(m / 60), m % 60);
+      if (at <= now || p.days.indexOf(rsWd(at)) < 0) continue;
+      if (D.saltate.indexOf(p.id + '@' + rsYmd(at)) >= 0) continue;
+      ev.push(pzEv(hass, p, at, now, false));
+    }
+  });
+  D.rinvii.forEach((r) => {
+    const p = D.prog.find((x) => x.id === r.id);
+    const at = new Date(r.at);
+    if (p && !isNaN(at) && at > now) ev.push(pzEv(hass, p, at, now, true));
+  });
+  const lav = pzLavatrice(hass, now);
+  if (lav.ev) ev.push(lav.ev);
+  ev.sort((a, b) => a.at - b.at);
+  const attese = [];
+  D.attese.forEach((a) => {
+    const p = D.prog.find((x) => x.id === a.id);
+    const fino = new Date(a.fino);
+    if (!p || isNaN(fino) || fino <= now) return;
+    const m = rsMin(p.ora);
+    attese.push({ p, cat: pzCat(p), fino, da: new Date(t0.getFullYear(), t0.getMonth(), t0.getDate(), Math.floor(m / 60), m % 60) });
+  });
+  return { ok: D.ok, prog: D.prog, ev, attese, lav };
+}
+
+class SchedulesCard extends HTMLElement {
+  setConfig(config) {
+    const c = Object.assign({ layout: 'pagina', vista: '/lovelace/programmazioni' }, config || {});
+    c.link = Object.assign({}, ...Object.keys(PZ_T).map((k) => ({ [k]: PZ_T[k].link })), c.link || {});
+    c.robots = (c.robots || []).map((r) => (typeof r === 'string' ? { entity: r } : r));
+    this.config = c;
+    this._sig = null;
+    if (!this._wired) {
+      this._wired = true;
+      this.addEventListener('click', (e) => this._click(e));
+      this.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        if (!e.target.closest || !e.target.closest('[data-go]')) return;
+        e.preventDefault();
+        this._click(e);
+      });
+    }
+    this._render();
+  }
+
+  static getStubConfig() {
+    return { layout: 'tile', vista: '/lovelace/programmazioni' };
+  }
+
+  getGridOptions() {
+    return this.config && this.config.layout === 'tile' ? { rows: 'auto', columns: 12, min_columns: 6 } : { rows: 'auto', columns: 'full', min_columns: 6 };
+  }
+
+  getCardSize() {
+    return this.config && this.config.layout === 'tile' ? 2 : 12;
+  }
+
+  connectedCallback() {
+    // conti alla rovescia e "prossime 24 ore" avanzano anche senza cambi di stato
+    if (!this._tick) this._tick = setInterval(() => { this._sig = null; this._render(); }, 60000);
+    this._render();
+  }
+
+  disconnectedCallback() {
+    clearInterval(this._tick);
+    this._tick = null;
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    const p = hass.states[RS_E.prog];
+    const sig = (hass.themes && hass.themes.darkMode ? 'D' : 'L') + '|' + (p ? p.state + p.attributes.aggiornato : 'x') + '|' +
+      mgddStatesSig(hass, [LP_E.conn, LP_E.stato, LP_E.ritardo, LP_E.tte, LP_E.prog, LP_E.temp, LP_E.spin]) + '|' +
+      (hass.states[LP_E.ritardo] ? hass.states[LP_E.ritardo].last_updated : '') + '|' + Math.floor(this._now() / 60000);
+    if (sig === this._sig) return;
+    this._sig = sig;
+    this._render();
+  }
+
+  _now() {
+    return this._hass && this._hass._ora ? new Date(this._hass._ora) : new Date();
+  }
+
+  _click(e) {
+    const t = e.target && e.target.closest ? e.target.closest('[data-go]') : null;
+    if (!t || !t.dataset.go) return;
+    history.pushState(null, '', t.dataset.go);
+    const ev = new Event('location-changed', { bubbles: true, composed: true });
+    ev.detail = { replace: false };
+    window.dispatchEvent(ev);
+  }
+
+  // Tipologie da mostrare, nell'ordine fisso (scelta: i gruppi non cambiano posto).
+  _tipi(X) {
+    return PZ_ORD.filter((t) => t !== 'clima' || X.prog.some((p) => pzCat(p) === 'clima'));
+  }
+
+  _render() {
+    if (!this._hass || !this.config) return;
+    const now = this._now();
+    const X = pzDati(this._hass, now);
+    const dark = !!(this._hass.themes && this._hass.themes.darkMode);
+    const body = this.config.layout === 'tile' ? this._tile(X, now) : this._pagina(X, now);
+    mgddPaint(this, PZ_STYLES, '<div class="pzq' + (dark ? ' pz-dark' : '') + '">' + body + '</div>');
+  }
+
+  // ---------- pagina ----------
+
+  _pagina(X, now) {
+    const n7 = X.ev.length + X.attese.length;
+    let h = '<div class="pz"><div class="pz-vh"><h1>' + mgddEsc(this.config.title || 'Programmazioni') + '</h1><span>' +
+      (n7 ? n7 + ' nei prossimi 7 giorni' : 'nessuna in programma') + '</span></div>';
+    if (!X.ok) {
+      return h + '<div class="pz-c"><div class="pz-emp"><b>Manca il sensore delle programmazioni.</b> Serve <code>' + RS_E.prog + '</code> dal package programmazioni.</div></div></div>';
+    }
+    h += '<div class="pz-top">' + this._hero(X, now) + this._week(X, now) + '</div>';
+    h += '<div class="pz-groups">' + this._tipi(X).map((t) => this._gruppo(t, X, now)).join('') + '</div></div>';
+    return h;
+  }
+
+  _hero(X, now) {
+    const a = X.attese[0];
+    if (a) {
+      const p = a.p;
+      const pc = Math.max(2, Math.min(100, (now - a.da) / Math.max(1, a.fino - a.da) * 100));
+      return '<div class="pz-hero pz-h-wait"><div class="pz-hrow"><div><div class="pz-k">In attesa</div><div class="pz-big">fino alle ' + pzHm(a.fino) + '</div></div>' +
+        '<div class="pz-cd"><b>' + pzTra((a.fino - now) / 60000) + '</b>poi salta</div></div>' +
+        '<div class="pz-wbar"><i style="width:' + pc.toFixed(1) + '%"></i></div>' +
+        '<div class="pz-wls"><span>Doveva partire alle <b>' + mgddEsc(p.ora) + '</b></span><span>adesso <b>' + pzHm(now) + '</b></span></div>' +
+        '<button class="pz-what" data-go="' + mgddEsc(this.config.link[a.cat] || '') + '"><span class="pz-ic pz-i-wait">' + ldIco('timer-sand') + '</span>' +
+        '<span class="pz-ti"><b>' + mgddEsc((PZ_T[a.cat] ? PZ_T[a.cat].n : 'Programmazione') + ' · ' + (p.n || '')) + '</b><span>Siete in casa: parte appena uscite</span></span>' +
+        '<span class="pz-chev">' + ldIco('chevron-right') + '</span></button>' + this._s24(X, now) + '</div>';
+    }
+    const e = X.ev[0];
+    if (!e) {
+      return '<div class="pz-hero pz-h-none"><div class="pz-k">Prossima partenza</div><div class="pz-big pz-mid">Niente in programma</div>' +
+        '<div class="pz-note">Nessuna partenza nei prossimi 7 giorni. Si programma dalla pagina di ogni tipologia, qui sotto.</div></div>';
+    }
+    return '<div class="pz-hero pz-h-' + e.cat + '"><div class="pz-hrow"><div><div class="pz-k">Prossima partenza</div><div class="pz-big">' + pzHm(e.at) +
+      '<small>' + pzGiorno(e.k, e.at).toLowerCase() + '</small></div></div>' +
+      '<div class="pz-cd"><b>' + pzTra((e.at - now) / 60000) + '</b>' + mgddEsc((PZ_T[e.cat] ? PZ_T[e.cat].n : '').toLowerCase()) + '</div></div>' +
+      '<button class="pz-what" data-go="' + mgddEsc(this.config.link[e.cat] || '') + '"><span class="pz-ic pz-i-' + e.cat + '">' + ldIco(PZ_T[e.cat] ? PZ_T[e.cat].ic : 'calendar-clock') + '</span>' +
+      '<span class="pz-ti"><b>' + mgddEsc(e.n) + '</b><span>' + mgddEsc(e.sub) + '</span></span><span class="pz-chev">' + ldIco('chevron-right') + '</span></button>' +
+      this._s24(X, now) + '</div>';
+  }
+
+  // Striscia delle prossime 24 ore: tacca = ora di partenza, blocco = da/a, righe = attesa.
+  _s24(X, now) {
+    const t0 = now.getTime();
+    const S = 864e5;
+    const pc = (d) => ((d - t0) / S * 100);
+    let tr = '';
+    // notte 22-7
+    for (let k = -1; k <= 1; k++) {
+      const a = new Date(now.getFullYear(), now.getMonth(), now.getDate() + k, 22).getTime();
+      const b = a + 9 * 3600e3;
+      const l = Math.max(0, pc(a));
+      const r = Math.min(100, pc(b));
+      if (r > l) tr += '<i class="pz-nt" style="left:' + l.toFixed(2) + '%;width:' + (r - l).toFixed(2) + '%"></i>';
+    }
+    X.attese.forEach((a) => { tr += '<i class="pz-mk pz-m-wait" style="left:0;width:' + Math.min(100, pc(a.fino)).toFixed(2) + '%"></i>'; });
+    const vic = X.ev.filter((e) => e.at - now < S);
+    vic.forEach((e) => {
+      const l = pc(e.at);
+      tr += e.fine ? '<i class="pz-mk pz-m-' + e.cat + '" style="left:' + l.toFixed(2) + '%;width:' + Math.max(1.2, Math.min(100, pc(e.fine)) - l).toFixed(2) + '%"></i>'
+        : '<i class="pz-mk pz-dot pz-m-' + e.cat + '" style="left:calc(' + l.toFixed(2) + '% - 3px)"></i>';
+    });
+    let ax = '<span style="left:0;transform:none">ora</span>';
+    const h6 = Math.floor((now.getHours() * 60 + now.getMinutes()) / 360) + 1;
+    for (let i = 0; i < 4; i++) {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate(), (h6 + i) * 6);
+      const l = pc(d);
+      if (l > 9 && l < 94) ax += '<span style="left:' + l.toFixed(2) + '%">' + pzHm(d) + '</span>';
+    }
+    const tipi = [];
+    vic.forEach((e) => { if (tipi.indexOf(e.cat) < 0) tipi.push(e.cat); });
+    const lg = (X.attese.length ? '<span><i class="pz-m-wait"></i>Attesa</span>' : '') +
+      tipi.map((t) => '<span><i class="pz-m-' + t + '"></i>' + mgddEsc(PZ_T[t] ? PZ_T[t].n : t) + '</span>').join('');
+    return '<div class="pz-s24"><div class="pz-k pz-ks">Prossime 24 ore<small>' + pzHm(now) + ' → ' + pzHm(now) + ' di domani</small></div>' +
+      '<div class="pz-trk">' + tr + '</div><div class="pz-ax">' + ax + '</div>' + (lg ? '<div class="pz-lg">' + lg + '</div>' : '') + '</div>';
+  }
+
+  _gruppo(t, X, now) {
+    const T = PZ_T[t];
+    const link = this.config.link[t] || '';
+    const mine = X.ev.filter((e) => e.cat === t);
+    const att = X.attese.filter((a) => a.cat === t);
+    let sum = '';
+    let badge = '';
+    if (t === 'lavatrice') {
+      const s = X.lav.stato;
+      sum = s === 'prog' ? 'Un lavaggio impostato nella lavatrice' : s === 'dubbio' ? 'Lavatrice non raggiungibile' : s === 'spenta' ? 'Lavatrice spenta o scollegata'
+        : s === 'na' ? 'Lavatrice non trovata in HA' : 'Nessun lavaggio programmato';
+      if (s === 'dubbio') badge = '<span class="pz-pill pz-p-n">Scollegata</span>';
+    } else {
+      const prog = X.prog.filter((p) => pzCat(p) === t);
+      const on = prog.filter((p) => p.on);
+      if (t === 'robot') {
+        const nomi = {};
+        on.forEach((p) => { nomi[p.v] = p.rn || p.v; });
+        const parti = Object.keys(nomi).map((v) => nomi[v]);
+        this.config.robots.forEach((r) => {
+          if (!nomi[r.entity]) parti.push((r.name || (this._hass.states[r.entity] && this._hass.states[r.entity].attributes.friendly_name) || r.entity) + ': nessuna');
+        });
+        sum = (on.length ? on.length + (on.length === 1 ? ' programmazione attiva' : ' programmazioni attive') : 'Nessuna programmazione attiva') + (parti.length ? ' · ' + parti.join(' · ') : '');
+      } else {
+        sum = on.length ? on.length + (on.length === 1 ? ' programmazione attiva' : ' programmazioni attive') : 'Nessuna programmazione attiva';
+      }
+      if (att.length) badge = '<span class="pz-pill pz-p-a">In attesa</span>';
+    }
+    let body = '';
+    att.forEach((a) => {
+      body += '<div class="pz-row" data-go="' + mgddEsc(link) + '" role="link" tabindex="0"><div class="pz-when"><b class="pz-wa">' + pzHm(now) + '</b><span>Adesso</span></div>' +
+        '<div class="pz-rt"><b>' + mgddEsc(a.p.n || '') + '</b><span>Aspetta che usciate, fino alle ' + pzHm(a.fino) + '</span></div><span class="pz-pill pz-p-a">Attesa</span></div>';
+    });
+    mine.slice(0, 3).forEach((e) => {
+      body += '<div class="pz-row" data-go="' + mgddEsc(link) + '" role="link" tabindex="0"><div class="pz-when"><b>' + pzHm(e.at) + '</b><span>' + pzGiorno(e.k, e.at) + '</span></div>' +
+        '<div class="pz-rt"><b>' + mgddEsc(e.n) + '</b><span>' + mgddEsc(e.sub) + '</span></div></div>';
+    });
+    if (mine.length > 3) body += '<div class="pz-more">+' + (mine.length - 3) + ' nei prossimi 7 giorni</div>';
+    if (!body) {
+      body = t === 'lavatrice' && X.lav.stato === 'dubbio'
+        ? '<div class="pz-emp"><b>Non so se è programmata.</b> Se lo era, lo è ancora nella lavatrice: HA lo rivede appena torna in linea.</div>'
+        : '<div class="pz-emp">Niente nei prossimi 7 giorni.</div>';
+    }
+    return '<div class="pz-c"><button class="pz-gh" data-go="' + mgddEsc(link) + '"><span class="pz-ic pz-i-' + t + '">' + ldIco(T.ic) + '</span>' +
+      '<span class="pz-tt"><b>' + mgddEsc(T.n) + badge + '</b><span>' + mgddEsc(sum) + '</span></span><span class="pz-n">' + (mine.length + att.length) + '</span></button>' +
+      body + '<button class="pz-go pz-go-' + t + '" data-go="' + mgddEsc(link) + '">' + mgddEsc(T.go) + ldIco('chevron-right') + '</button></div>';
+  }
+
+  _week(X, now) {
+    const t0 = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const pc = (m) => (Math.max(0, Math.min(1440, m)) / 14.4).toFixed(2) + '%';
+    let h = '';
+    for (let k = 0; k < 7; k++) {
+      const d = new Date(t0.getFullYear(), t0.getMonth(), t0.getDate() + k);
+      const g0 = d.getTime();
+      const mm = (x) => (x.getTime() - g0) / 60000;
+      let tr = '<i class="pz-nt" style="left:0;width:' + pc(420) + '"></i><i class="pz-nt" style="left:' + pc(1320) + ';right:0"></i>';
+      if (k === 0) X.attese.forEach((a) => { tr += '<i class="pz-mk pz-m-wait" style="left:' + pc(mm(a.da)) + ';width:calc(' + pc(mm(a.fino)) + ' - ' + pc(mm(a.da)) + ')"></i>'; });
+      X.ev.filter((e) => e.k === k).forEach((e) => {
+        const a = mm(e.at);
+        tr += e.fine ? '<i class="pz-mk pz-m-' + e.cat + '" style="left:' + pc(a) + ';width:calc(' + pc(mm(e.fine)) + ' - ' + pc(a) + ')"></i>'
+          : '<i class="pz-mk pz-dot pz-m-' + e.cat + '" style="left:calc(' + pc(a) + ' - 3px)"></i>';
+      });
+      if (k === 0) tr += '<i class="pz-now" style="left:' + pc(mm(now)) + '"></i>';
+      h += '<div class="pz-d' + (k ? '' : ' pz-today') + '">' + PZ_GG[rsWd(d)] + ' ' + d.getDate() + '</div><div class="pz-trk' + (k ? '' : ' pz-today') + '">' + tr + '</div>';
+    }
+    h += '<div class="pz-ax pz-wax">' + [0, 6, 12, 18].map((x) => '<span style="left:' + pc(x * 60) + '">' + String(x).padStart(2, '0') + '</span>').join('') +
+      '<span style="left:100%;transform:translateX(-100%)">24</span></div>';
+    return '<div class="pz-c pz-week"><div class="pz-k pz-ks">Settimana<small>tacca = ora di partenza</small></div><div class="pz-wk">' + h + '</div></div>';
+  }
+
+  // ---------- tile ----------
+
+  _tile(X, now) {
+    const e = X.ev[0];
+    const a = X.attese[0];
+    let ic;
+    let pill;
+    let l2;
+    let l3;
+    if (a) {
+      ic = '<span class="pz-ic pz-tic pz-i-wait">' + ldIco('timer-sand') + '</span>';
+      pill = '<span class="pz-pill pz-p-a">In attesa</span>';
+      l2 = (PZ_T[a.cat] ? PZ_T[a.cat].n : 'Programmazione') + ' aspetta che usciate';
+      l3 = 'Fino alle ' + pzHm(a.fino) + (e ? ' · poi ' + (PZ_T[e.cat] ? PZ_T[e.cat].n.toLowerCase() : '') + ' ' + (e.k ? pzGiorno(e.k, e.at).toLowerCase() + ' ' : 'alle ') + pzHm(e.at) : '');
+    } else if (e) {
+      ic = '<span class="pz-ic pz-tic pz-i-' + e.cat + '">' + ldIco(PZ_T[e.cat] ? PZ_T[e.cat].ic : 'calendar-clock') + '</span>';
+      pill = '<span class="pz-pill pz-p-' + e.cat + '">' + (e.k ? pzGiorno(e.k, e.at) : pzTra((e.at - now) / 60000)) + '</span>';
+      l2 = (PZ_T[e.cat] ? PZ_T[e.cat].n : '') + ' · ' + e.n + ' alle ' + pzHm(e.at);
+      const dopo = [];
+      X.ev.slice(1).forEach((x) => { if (x.cat !== e.cat && !dopo.some((y) => y.cat === x.cat)) dopo.push(x); });
+      l3 = dopo.length ? 'Poi: ' + dopo.slice(0, 2).map((x) => (PZ_T[x.cat] ? PZ_T[x.cat].n.toLowerCase() : '') + ' ' + (x.k ? pzGiorno(x.k, x.at).toLowerCase() + ' ' : '') + pzHm(x.at)).join(' · ')
+        : X.ev.length > 1 ? 'Poi ' + pzGiorno(X.ev[1].k, X.ev[1].at).toLowerCase() + ' alle ' + pzHm(X.ev[1].at) : 'Nient’altro in programma';
+    } else {
+      ic = '<span class="pz-ic pz-tic pz-i-none">' + ldIco('calendar-clock') + '</span>';
+      pill = '<span class="pz-pill pz-p-n">Niente</span>';
+      l2 = 'Niente in programma';
+      l3 = 'Nei prossimi 7 giorni';
+    }
+    const S = 864e5;
+    const dots = this._tipi(X).map((t) => '<i class="' + (X.ev.some((x) => x.cat === t && x.at - now < S) || X.attese.some((x) => x.cat === t) ? 'pz-m-' + t : '') + '"></i>').join('');
+    return '<div class="pz-tile" data-go="' + mgddEsc(this.config.vista || '') + '" role="link" tabindex="0" aria-label="Programmazioni: ' + mgddEsc(l2) + '">' + ic +
+      '<span class="pz-tb"><span class="pz-l1"><b>' + mgddEsc(this.config.name || 'Programmazioni') + '</b>' + pill + '</span>' +
+      '<span class="pz-l2">' + mgddEsc(l2) + '</span><span class="pz-l3">' + mgddEsc(l3) + '</span><span class="pz-dots">' + dots + '</span></span></div>';
+  }
+}
+
+const PZ_STYLES = '<style>' +
+  '.pzq{--pz-t1:var(--primary-text-color,#1c1c1e);--pz-t2:var(--secondary-text-color,#6b6f76);--pz-t3:#9a9ca2;--pz-div:var(--divider-color,rgba(0,0,0,.08));' +
+  '--pz-bg:var(--ha-card-background,var(--card-background-color,#fff));--pz-n:rgba(127,127,127,.1);--pz-night:rgba(40,60,120,.09);' +
+  '--pz-g:#1D9E75;--pz-a:#EF9F27;--pz-a2:#BA7517;--pz-abg:#EF9F2729;' +
+  '--pz-robot:#0B8793;--pz-robot2:#08727C;--pz-robotbg:#0B87931c;--pz-lavatrice:#6D5AE6;--pz-lavatrice2:#5B48D6;--pz-lavatricebg:#6D5AE61c;' +
+  '--pz-clima:#2F6FDB;--pz-clima2:#2559BE;--pz-climabg:#2F6FDB1c;' +
+  'font-family:Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:var(--pz-t1);font-variant-numeric:tabular-nums;container:pz/inline-size;}' +
+  '.pzq.pz-dark{--pz-t3:#6d6d73;--pz-n:rgba(255,255,255,.07);--pz-night:rgba(90,110,200,.14);--pz-a2:#F2B45A;' +
+  '--pz-robot:#14A3AF;--pz-robot2:#6FD3DB;--pz-robotbg:#14A3AF33;--pz-lavatrice:#8B7CF0;--pz-lavatrice2:#B3A8FF;--pz-lavatricebg:#6D5AE638;' +
+  '--pz-clima:#5B8CF0;--pz-clima2:#9DBBF7;--pz-climabg:#2F6FDB3a;}' +
+  '.pzq *{box-sizing:border-box;min-width:0;}' +
+  '.pzq button{font-family:inherit;color:inherit;-webkit-tap-highlight-color:transparent;}' +
+  '.pzq button:focus-visible,.pzq [tabindex]:focus-visible{outline:2px solid var(--pz-robot);outline-offset:2px;}' +
+  '.pzq ha-icon{--mdc-icon-size:18px;width:18px;height:18px;display:inline-flex;flex:none;}' +
+  '.pzq code{font-size:12px;background:var(--pz-n);padding:1px 4px;border-radius:4px;}' +
+  '.pzq .pz{max-width:1180px;margin:0 auto;padding:12px;display:flex;flex-direction:column;gap:10px;}' +
+  '.pzq .pz-vh{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:2px 2px 0;}' +
+  '.pzq .pz-vh h1{font-size:21px;font-weight:750;letter-spacing:-.4px;margin:0;}' +
+  '.pzq .pz-vh span{font-size:12px;color:var(--pz-t2);white-space:nowrap;}' +
+  '.pzq .pz-c{background:var(--pz-bg);border:1px solid var(--pz-div);border-radius:16px;padding:11px 12px;}' +
+  '.pzq .pz-k{font-size:10.5px;font-weight:650;letter-spacing:.06em;text-transform:uppercase;color:var(--pz-t2);}' +
+  '.pzq .pz-ks{display:flex;justify-content:space-between;gap:8px;}' +
+  '.pzq .pz-ks small{text-transform:none;letter-spacing:0;font-weight:500;color:var(--pz-t3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+  '.pzq .pz-pill{display:inline-flex;align-items:center;font-size:9.5px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;border-radius:99px;padding:3px 8px;white-space:nowrap;flex:none;line-height:1.35;}' +
+  '.pzq .pz-p-n{color:var(--pz-t2);background:var(--pz-n);}.pzq .pz-p-a{color:var(--pz-a2);background:var(--pz-abg);}' +
+  '.pzq .pz-p-robot{color:var(--pz-robot2);background:var(--pz-robotbg);}.pzq .pz-p-lavatrice{color:var(--pz-lavatrice2);background:var(--pz-lavatricebg);}.pzq .pz-p-clima{color:var(--pz-clima2);background:var(--pz-climabg);}' +
+  '.pzq .pz-top{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;align-items:stretch;}' +
+  '.pzq .pz-hero{border-radius:18px;padding:13px 13px 12px;border:1px solid var(--pz-div);background:linear-gradient(140deg,var(--pz-hbg,var(--pz-n)),transparent 72%),var(--pz-bg);}' +
+  '.pzq .pz-h-robot{--pz-hbg:var(--pz-robotbg);}.pzq .pz-h-lavatrice{--pz-hbg:var(--pz-lavatricebg);}.pzq .pz-h-clima{--pz-hbg:var(--pz-climabg);}.pzq .pz-h-wait{--pz-hbg:var(--pz-abg);}' +
+  '.pzq .pz-hrow{display:flex;justify-content:space-between;align-items:flex-start;gap:10px;}' +
+  '.pzq .pz-big{font-size:38px;font-weight:800;letter-spacing:-1.4px;line-height:1.1;margin-top:3px;white-space:nowrap;}' +
+  '.pzq .pz-big small{font-size:15px;letter-spacing:0;font-weight:650;color:var(--pz-t2);margin-left:4px;}' +
+  '.pzq .pz-big.pz-mid{font-size:24px;letter-spacing:-.5px;}' +
+  '.pzq .pz-note{font-size:12.5px;color:var(--pz-t2);margin-top:6px;line-height:1.45;}' +
+  '.pzq .pz-cd{text-align:right;font-size:12px;color:var(--pz-t2);padding-top:2px;}' +
+  '.pzq .pz-cd b{display:block;font-size:17px;color:var(--pz-t1);letter-spacing:-.3px;white-space:nowrap;}' +
+  '.pzq .pz-what{display:flex;align-items:center;gap:9px;margin-top:10px;padding:8px 9px;border-radius:11px;background:var(--pz-n);width:100%;border:0;text-align:left;cursor:pointer;}' +
+  '.pzq .pz-ti{flex:1;min-width:0;}' +
+  '.pzq .pz-ti b{display:block;font-size:13.3px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+  '.pzq .pz-ti span{display:block;font-size:11.5px;color:var(--pz-t2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+  '.pzq .pz-chev{color:var(--pz-t3);display:inline-flex;}' +
+  '.pzq .pz-ic{flex:none;display:grid;place-items:center;width:32px;height:32px;border-radius:10px;color:#fff;}' +
+  '.pzq .pz-i-robot{background:var(--pz-robot);}.pzq .pz-i-lavatrice{background:var(--pz-lavatrice);}.pzq .pz-i-clima{background:var(--pz-clima);}.pzq .pz-i-wait{background:var(--pz-a);}' +
+  '.pzq .pz-i-none{background:var(--pz-n);color:var(--pz-t2);}' +
+  '.pzq .pz-wbar{position:relative;height:8px;border-radius:4px;background:var(--pz-n);margin-top:12px;overflow:hidden;}' +
+  '.pzq .pz-wbar i{position:absolute;left:0;top:0;bottom:0;border-radius:4px;background:var(--pz-a);}' +
+  '.pzq .pz-wls{display:flex;justify-content:space-between;gap:8px;font-size:10.5px;color:var(--pz-t2);margin-top:5px;}.pzq .pz-wls b{color:var(--pz-t1);}' +
+  '.pzq .pz-s24{margin-top:12px;}' +
+  '.pzq .pz-trk{position:relative;height:22px;border-radius:7px;background:var(--pz-n);overflow:hidden;margin-top:6px;}' +
+  '.pzq .pz-nt{position:absolute;top:0;bottom:0;background:var(--pz-night);}' +
+  '.pzq .pz-mk{position:absolute;top:4px;bottom:4px;min-width:7px;border-radius:4px;}' +
+  '.pzq .pz-dot{width:7px;}' +
+  '.pzq .pz-m-robot{background:var(--pz-robot);}.pzq .pz-m-lavatrice{background:var(--pz-lavatrice);}.pzq .pz-m-clima{background:var(--pz-clima);}' +
+  '.pzq .pz-m-wait{background:repeating-linear-gradient(90deg,var(--pz-a) 0 5px,transparent 5px 8px);}' +
+  '.pzq .pz-ax{position:relative;height:13px;margin-top:3px;}' +
+  '.pzq .pz-ax span{position:absolute;font-size:10px;color:var(--pz-t3);transform:translateX(-50%);white-space:nowrap;}' +
+  '.pzq .pz-lg{display:flex;gap:10px;flex-wrap:wrap;margin-top:6px;font-size:11px;color:var(--pz-t2);}' +
+  '.pzq .pz-lg i{display:inline-block;width:8px;height:8px;border-radius:3px;margin-right:4px;}' +
+  '.pzq .pz-groups{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;align-items:start;}' +
+  '.pzq .pz-gh{display:flex;align-items:center;gap:10px;width:100%;border:0;background:none;padding:0;text-align:left;cursor:pointer;}' +
+  '.pzq .pz-tt{flex:1;min-width:0;}' +
+  '.pzq .pz-tt b{display:flex;align-items:center;gap:6px;font-size:15px;font-weight:700;letter-spacing:-.2px;}' +
+  '.pzq .pz-tt>span{display:block;font-size:11.8px;color:var(--pz-t2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+  '.pzq .pz-n{font-size:20px;font-weight:800;letter-spacing:-.5px;color:var(--pz-t2);}' +
+  '.pzq .pz-row{display:flex;align-items:center;gap:10px;padding:8px 0;border-top:1px solid var(--pz-div);cursor:pointer;outline:none;}' +
+  '.pzq .pz-gh+.pz-row,.pzq .pz-gh+.pz-emp{margin-top:9px;}' +
+  '.pzq .pz-when{flex:none;width:58px;}' +
+  '.pzq .pz-when b{display:block;font-size:16px;font-weight:750;letter-spacing:-.4px;}' +
+  '.pzq .pz-when b.pz-wa{color:var(--pz-a2);}' +
+  '.pzq .pz-when span{display:block;font-size:10.5px;color:var(--pz-t2);font-weight:600;white-space:nowrap;}' +
+  '.pzq .pz-rt{flex:1;min-width:0;}' +
+  '.pzq .pz-rt b{display:block;font-size:13px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+  '.pzq .pz-rt span{display:block;font-size:11.3px;color:var(--pz-t2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+  '.pzq .pz-more{font-size:11.5px;color:var(--pz-t3);padding:2px 0 0 68px;}' +
+  '.pzq .pz-go{display:flex;align-items:center;justify-content:center;gap:4px;width:100%;height:38px;margin-top:9px;border-radius:11px;border:1px solid var(--pz-div);background:var(--pz-n);font-size:13px;font-weight:650;cursor:pointer;}' +
+  '.pzq .pz-go ha-icon{--mdc-icon-size:16px;width:16px;height:16px;}' +
+  '.pzq .pz-go-robot{color:var(--pz-robot2);}.pzq .pz-go-lavatrice{color:var(--pz-lavatrice2);}.pzq .pz-go-clima{color:var(--pz-clima2);}' +
+  '.pzq .pz-emp{font-size:12.5px;color:var(--pz-t2);padding:10px 0 2px;border-top:1px solid var(--pz-div);line-height:1.45;}.pzq .pz-emp b{color:var(--pz-t1);}' +
+  '.pzq .pz-wk{display:grid;grid-template-columns:44px minmax(0,1fr);gap:5px 8px;align-items:center;margin-top:8px;}' +
+  '.pzq .pz-d{font-size:11px;font-weight:650;color:var(--pz-t3);white-space:nowrap;}.pzq .pz-d.pz-today{color:var(--pz-robot2);}' +
+  '.pzq .pz-wk .pz-trk{height:18px;margin:0;border-radius:6px;}.pzq .pz-wk .pz-trk.pz-today{box-shadow:inset 0 0 0 1px var(--pz-div);}' +
+  '.pzq .pz-wk .pz-mk{top:3px;bottom:3px;}' +
+  '.pzq .pz-now{position:absolute;top:0;bottom:0;width:2px;background:var(--pz-g);}' +
+  '.pzq .pz-wax{grid-column:2;margin:0;}' +
+  '@container pz (min-width:760px){.pzq .pz{padding:4px 18px 22px;gap:14px;}.pzq .pz-top{grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:14px;}' +
+  '.pzq .pz-groups{grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px;}}' +
+  // tile (home): stesse misure della tile lavatrice
+  '.pzq .pz-tile{display:flex;gap:12px;align-items:flex-start;background:var(--pz-bg);border:1px solid var(--ha-card-border-color,var(--divider-color,rgba(127,127,127,.2)));' +
+  'border-radius:var(--ha-card-border-radius,12px);box-shadow:var(--ha-card-box-shadow,none);padding:12px 12px 12px 14px;cursor:pointer;outline:none;-webkit-tap-highlight-color:transparent;}' +
+  '.pzq .pz-tile:focus-visible{outline:2px solid var(--pz-robot);outline-offset:2px;}' +
+  '.pzq .pz-tic{width:42px;height:42px;border-radius:12px;--mdc-icon-size:24px;}.pzq .pz-tic ha-icon{--mdc-icon-size:24px;width:24px;height:24px;}' +
+  '.pzq .pz-tb{flex:1;min-width:0;display:block;}' +
+  '.pzq .pz-l1{display:flex;align-items:center;gap:8px;justify-content:space-between;}' +
+  '.pzq .pz-l1 b{font-size:15px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+  '.pzq .pz-l2{display:block;font-size:13px;font-weight:550;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+  '.pzq .pz-l3{display:block;font-size:12.5px;color:var(--pz-t2);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
+  '.pzq .pz-dots{display:flex;gap:4px;margin-top:9px;}.pzq .pz-dots i{height:4px;border-radius:2px;flex:1;background:var(--pz-n);}' +
+  '</style>';
+
+customElements.define('casa-mgdd-schedules-card', SchedulesCard);
+window.customCards.push({
+  type: 'casa-mgdd-schedules-card',
+  name: 'Casa MGDD Programmazioni',
+  description: 'Tutte le partenze programmate di casa divise per tipologia (robot, condizionatori, lavatrice), con il link alla pagina dove si programma ognuna. layout: pagina (vista panel) o tile (home). Usa sensor.programmazioni (package programmazioni) e i sensori della lavatrice AEG.',
 });
