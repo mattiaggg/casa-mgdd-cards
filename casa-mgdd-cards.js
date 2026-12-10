@@ -14,7 +14,7 @@
  * casa-mgdd-purifier-tile-card, casa-mgdd-temperature-card,
  * casa-mgdd-robot-schedule-card, casa-mgdd-schedules-card.
  *
- * Version: 1.125.1
+ * Version: 1.125.2
  */
 
 // Inter, chiesto una volta sola per pagina.
@@ -20979,8 +20979,9 @@ function rsDurBig(m) {
   m = Math.max(0, Math.round(m));
   return '~' + (m >= 60 ? Math.floor(m / 60) + '<small>h</small>' + String(m % 60).padStart(2, '0') : m + '<small>min</small>');
 }
-function rsDurPill(d) {
-  return d.m == null ? '<span class="rs-dur rs-new">da imparare</span>' : '<span class="rs-dur">~' + rsDur(d.m) + '</span>';
+// Durata piccola sotto l'ora nell'elenco (niente se non la conosce ancora)
+function rsDurSotto(d) {
+  return d.m == null ? '' : '<small>~' + rsDur(d.m) + '</small>';
 }
 function rsWd(d) {
   return (d.getDay() + 6) % 7;
@@ -21341,8 +21342,8 @@ class RobotScheduleCard extends HTMLElement {
       const r = R.find((x) => x.id === Number(p.r));
       const nome = r ? r.n : (p.n || 'Routine ' + p.r) + ' (non più nell’app)';
       h += '<div class="rs-sc' + (p.on ? ' rs-on' : '') + '" data-open="' + mgddEsc(p.id) + '" role="button" tabindex="0">' +
-        '<span class="rs-ic2">' + ldIco(r ? r.ic : 'help-circle-outline') + '</span><span class="rs-tm">' + mgddEsc(p.ora) + '</span>' +
-        '<span class="rs-itx"><b>' + mgddEsc(nome) + '</b><span>' + rsGiorni(p.days) + ' · ' + rsDurPill(rsDurata(this._hass, this._robot, p.r)) + (p.casa === 'aspetta' ? ' · appena uscite' : p.casa === 'salta' ? ' · se siete fuori' : '') + (p.porta ? ' · porta camera' : r ? ' · ' + r.z : '') + '</span></span>' +
+        '<span class="rs-ic2">' + ldIco(r ? r.ic : 'help-circle-outline') + '</span><span class="rs-tm">' + mgddEsc(p.ora) + rsDurSotto(rsDurata(this._hass, this._robot, p.r)) + '</span>' +
+        '<span class="rs-itx"><b>' + mgddEsc(nome) + '</b><span>' + rsGiorni(p.days) + (p.casa === 'aspetta' ? ' · appena uscite' : p.casa === 'salta' ? ' · se siete fuori' : '') + (p.porta ? ' · porta camera' : r ? ' · ' + r.z : '') + '</span></span>' +
         '<button class="rs-swi" data-sw="' + mgddEsc(p.id) + '" role="switch" aria-checked="' + !!p.on + '" aria-label="Attiva ' + mgddEsc(nome) + '"></button></div>';
     });
     h += '<button class="rs-add" data-act="new"' + (R.length ? '' : ' disabled') + '>' + ldIco('plus') + 'Nuova pulizia</button>' +
@@ -21355,21 +21356,21 @@ class RobotScheduleCard extends HTMLElement {
   // «Quanto ci mette»: per ogni routine le ultime pulizie e la durata usata
   _quanto(R) {
     if (!R.length) return '';
-    let h = '<div class="rs-c"><div class="rs-lbl">Quanto ci mette<small>' + mgddEsc(this._robNome(this._rob())) + '</small></div>';
-    R.forEach((x) => {
-      const d = rsDurata(this._hass, this._robot, x.id);
+    const viste = [], nuove = [];
+    R.forEach((x) => { const d = rsDurata(this._hass, this._robot, x.id); (d.m == null ? nuove : viste).push({ x, d }); });
+    let h = '<div class="rs-c rs-qc"><div class="rs-lbl">Quanto ci mette<small>' + mgddEsc(this._robNome(this._rob())) + '</small></div>';
+    viste.forEach(({ x, d }) => {
       const ul = d.runs.slice(0, RS_N).reverse();
       const mx = Math.max(1, ...ul.map((a) => +a[0] || 0));
-      let bars = '';
-      for (let i = 0; i < RS_N; i++) {
-        const a = ul[i];
-        bars += a ? '<i class="' + (!a[2] ? 'rs-x' : +a[0] === d.m ? 'rs-med' : '') + '" style="height:' + Math.max(3, (+a[0] || 0) / mx * 22).toFixed(1) + 'px" title="' + (+a[0] || 0) + ' min' + (a[2] ? '' : ' (interrotta, non conta)') + '"></i>' : '<i class="rs-no"></i>';
-      }
+      const bars = ul.map((a) => '<i class="' + (!a[2] ? 'rs-x' : +a[0] === d.m ? 'rs-med' : '') + '" style="height:' + Math.max(3, (+a[0] || 0) / mx * 20).toFixed(1) + 'px" title="' + (+a[0] || 0) + ' min' + (a[2] ? '' : ' (interrotta, non conta)') + '"></i>').join('');
       h += '<div class="rs-lr"><span class="rs-ic2">' + ldIco(x.ic) + '</span><span class="rs-lt"><b>' + mgddEsc(x.n) + '</b><span>' +
-        (d.m == null ? (d.runs.length ? 'nessuna pulizia completa' : 'mai vista pulire') : d.n + ' di ' + RS_N + ' pulizie · pulisce ~' + rsDur(d.p)) + '</span><span class="rs-runs">' + bars + '</span></span>' +
-        '<span class="rs-lv"><b>' + (d.m == null ? '—' : '~' + rsDur(d.m)) + '</b><span>' + (d.m == null ? 'da imparare' : 'fino in base') + '</span></span></div>';
+        'pulisce ~' + rsDur(d.p) + ' · ' + (d.n === 1 ? '1 volta' : d.n + ' volte') + '</span></span>' +
+        (ul.length > 1 ? '<span class="rs-runs">' + bars + '</span>' : '<span></span>') + '<span class="rs-lv"><b>' + rsDurBig(d.m) + '</b></span></div>';
     });
-    return h + '<div class="rs-note">Barretta piena: il valore usato (quello di mezzo). Arancio: pulizia interrotta, non conta. Riquadri vuoti: pulizie che mancano per arrivare a ' + RS_N + '. Le pulizie di prima del 10/12 non contano: la cronologia del robot non dice quale routine erano.</div></div>';
+    if (nuove.length) {
+      h += '<div class="rs-qn">' + (viste.length ? 'Mai viste pulire: ' : 'Nessuna routine vista pulire finora: ') + nuove.map(({ x }) => mgddEsc(x.n)).join(', ') + '. La durata arriva dopo la prima pulizia completa.</div>';
+    }
+    return h + (viste.length ? '<div class="rs-note">Il numero grande va dalla partenza al rientro in base. Barrette: le ultime pulizie, la piena è quella usata; arancio se interrotta.</div>' : '') + '</div>';
   }
 
   _prossimaEd(t) {
@@ -21408,7 +21409,7 @@ class RobotScheduleCard extends HTMLElement {
       R.map((x) => {
         const q = rsDurata(this._hass, rob.entity, x.id);
         return '<button class="rs-rt' + (x.id === ed.r ? ' rs-sel' : '') + '" data-r="' + x.id + '"><span class="rs-ic">' + ldIco(x.ic) + '</span><b>' + mgddEsc(x.n) + '</b><span>' + x.z + '</span>' +
-          (q.m == null ? '<span class="rs-dm rs-new">da imparare</span>'
+          (q.m == null ? ''
             : '<span class="rs-dm">~' + rsDur(q.m) + '<span class="rs-dots">' + Array.from({ length: RS_N }, (_, i) => '<i' + (i < q.n ? ' class="rs-on"' : '') + '></i>').join('') + '</span></span>') + '</button>';
       }).join('') +
       '</div><div class="rs-note">' + (r ? mgddEsc(r.n) + ': ' + r.z + ' · ' + r.modo + (r.passate > 1 ? ' · ' + r.passate + ' passate' : '') +
@@ -21472,7 +21473,7 @@ class RobotScheduleCard extends HTMLElement {
           { duration: 460, delay: Math.min(i, 10) * 45, easing: ease, fill: 'backwards' }));
         root.querySelectorAll('.rs-wb,.rs-wu').forEach((b, i) => b.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: 520, delay: 200 + i * 55, easing: ease, fill: 'backwards' }));
         root.querySelectorAll('.rs-tx,.rs-fbar i').forEach((x) => x.animate([{ transform: 'scaleX(0)' }, { transform: 'scaleX(1)' }], { duration: 800, delay: 250, easing: ease, fill: 'backwards' }));
-        root.querySelectorAll('.rs-runs i:not(.rs-no)').forEach((b, i) => b.animate([{ transform: 'scaleY(0)' }, { transform: 'none' }], { duration: 420, delay: 300 + Math.min(i, 20) * 25, easing: bounce, fill: 'backwards' }));
+        root.querySelectorAll('.rs-runs i').forEach((b, i) => b.animate([{ transform: 'scaleY(0)' }, { transform: 'none' }], { duration: 420, delay: 300 + Math.min(i, 20) * 25, easing: bounce, fill: 'backwards' }));
         const cn = root.querySelector('[data-cnt]');
         if (cn) {
           const v = +cn.getAttribute('data-cnt');
@@ -21915,7 +21916,9 @@ const RS_STYLES = '<style>' +
   '.rsq .rs-sc.rs-on .rs-ic2{background:var(--rs-p);color:#fff;}' +
   '.rsq .rs-itx{flex:1;min-width:0;}.rsq .rs-itx b{display:block;font-size:13.5px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
   '.rsq .rs-itx span{display:block;font-size:11.5px;color:var(--rs-t2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
-  '.rsq .rs-tm{font-size:17px;font-weight:750;letter-spacing:-.4px;margin-right:4px;}' +
+  '.rsq .rs-tm{font-size:17px;font-weight:750;letter-spacing:-.4px;margin-right:4px;min-width:50px;}' +
+  '.rsq .rs-tm small{display:block;margin-top:1px;font-size:10.5px;font-weight:650;letter-spacing:0;color:var(--rs-p2);}' +
+  '.rsq .rs-sc:not(.rs-on) .rs-tm small{color:var(--rs-t3);}' +
   '.rsq .rs-sc:not(.rs-on) .rs-tm,.rsq .rs-sc:not(.rs-on) .rs-itx b{color:var(--rs-t3);}' +
   '.rsq .rs-swi{flex:none;width:44px;height:26px;border-radius:13px;background:var(--rs-n);border:1px solid var(--rs-div);position:relative;padding:0;cursor:pointer;transition:background .25s,border-color .25s;}' +
   '.rsq .rs-swi::after{content:"";position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:var(--rs-t2);transition:left .35s cubic-bezier(.34,1.56,.64,1),background .25s;}' +
@@ -21952,9 +21955,7 @@ const RS_STYLES = '<style>' +
   // durate
   '.rsq .rs-wb.rs-est{background:repeating-linear-gradient(90deg,var(--rs-p) 0 3px,transparent 3px 6px);border:1px solid var(--rs-pbd);}' +
   '.rsq .rs-blk.rs-est{background:repeating-linear-gradient(90deg,var(--rs-p) 0 4px,var(--rs-q) 4px 8px);opacity:.75;}' +
-  '.rsq span.rs-dur{display:inline-block;font-size:10.5px;font-weight:700;border-radius:20px;padding:1px 7px;background:var(--rs-pbg);color:var(--rs-p2);vertical-align:1px;}' +
-  '.rsq span.rs-dur.rs-new{background:var(--rs-n);color:var(--rs-t3);}' +
-  '.rsq .rs-rt .rs-dm{display:block;margin-top:3px;font-size:10.5px;font-weight:700;color:var(--rs-p2);white-space:nowrap;}' +
+    '.rsq .rs-rt .rs-dm{display:block;margin-top:3px;font-size:10.5px;font-weight:700;color:var(--rs-p2);white-space:nowrap;}' +
   '.rsq .rs-rt .rs-dm.rs-new{color:var(--rs-t3);font-weight:600;}' +
   '.rsq .rs-dots{display:inline-flex;gap:3px;margin-left:4px;vertical-align:1px;}.rsq .rs-dots i{width:6px;height:6px;border-radius:50%;background:var(--rs-div);}.rsq .rs-dots i.rs-on{background:var(--rs-p);}' +
   '.rsq .rs-fin{display:flex;align-items:center;gap:8px;margin-top:9px;font-size:12.5px;color:var(--rs-t2);}.rsq .rs-fin b{color:var(--rs-t1);}' +
@@ -21962,18 +21963,20 @@ const RS_STYLES = '<style>' +
   '.rsq .rs-fbar i{position:absolute;left:0;transform-origin:left;top:0;bottom:0;border-radius:5px;background:linear-gradient(90deg,var(--rs-p),var(--rs-q));}' +
   '.rsq .rs-fbar u{position:absolute;top:0;bottom:0;right:0;border-radius:5px;background:repeating-linear-gradient(90deg,var(--rs-pbd) 0 3px,transparent 3px 6px);}' +
   '.rsq .rs-big2.rs-big3{grid-template-columns:repeat(3,minmax(0,1fr));}' +
-  '.rsq .rs-lr{display:grid;grid-template-columns:34px minmax(0,1fr) auto;gap:10px;align-items:center;padding:9px 0;border-top:1px solid var(--rs-div);}' +
+  '.rsq .rs-lr{display:grid;grid-template-columns:34px minmax(0,1fr) auto auto;gap:10px;align-items:center;padding:9px 0;border-top:1px solid var(--rs-div);}' +
+  '.rsq .rs-lv b small{font-size:11px;font-weight:650;margin:0 1px 0 2px;color:var(--rs-t2);}' +
+  '.rsq .rs-qn{padding:10px 12px;margin-top:6px;border-radius:12px;background:var(--rs-n);font-size:11.5px;line-height:1.45;color:var(--rs-t2);}' +
+  '.rsq .rs-lbl+.rs-qn{margin-top:0;}' +
   '.rsq .rs-lbl+.rs-lr{border-top:0;padding-top:2px;}' +
   '.rsq .rs-lr .rs-ic2{background:var(--rs-pbg);color:var(--rs-p2);}' +
   '.rsq .rs-lt b{display:block;font-size:13px;font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
   '.rsq .rs-lt>span:not(.rs-runs){display:block;font-size:11.3px;color:var(--rs-t2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
   '.rsq .rs-lv{text-align:right;}.rsq .rs-lv b{display:block;font-size:17px;font-weight:750;letter-spacing:-.4px;white-space:nowrap;}' +
   '.rsq .rs-lv span{display:block;font-size:10.5px;color:var(--rs-t3);white-space:nowrap;}' +
-  '.rsq .rs-runs{display:flex;align-items:flex-end;gap:3px;height:22px;margin-top:5px;}' +
+  '.rsq .rs-runs{display:flex;align-items:flex-end;gap:3px;height:20px;}' +
   '.rsq .rs-runs i{width:9px;border-radius:2px 2px 1px 1px;background:var(--rs-pbd);transform-origin:bottom;}' +
   '.rsq .rs-runs i.rs-med{background:linear-gradient(180deg,var(--rs-p),var(--rs-q));}' +
   '.rsq .rs-runs i.rs-x{background:var(--rs-a);}' +
-  '.rsq .rs-runs i.rs-no{height:22px;border:1px dashed var(--rs-div);background:none;}' +
   '.rsq .rs-lbl2{margin:2px 0 6px;}' +
   '.rsq .rs-day2{margin-top:10px;}' +
   '.rsq .rs-rsel{position:absolute;top:5px;height:32px;border-radius:9px;background:repeating-linear-gradient(135deg,var(--rs-pbg) 0 6px,transparent 6px 12px),var(--rs-pbg);box-shadow:inset 0 0 0 1px var(--rs-pbd);}' +
