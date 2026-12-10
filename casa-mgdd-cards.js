@@ -14,7 +14,7 @@
  * casa-mgdd-purifier-tile-card, casa-mgdd-temperature-card,
  * casa-mgdd-robot-schedule-card, casa-mgdd-schedules-card.
  *
- * Version: 1.124.1
+ * Version: 1.124.2
  */
 
 // Inter, chiesto una volta sola per pagina.
@@ -22400,6 +22400,7 @@ const PZ_STYLES = '<style>' +
   '.pzq .pz-l2{display:block;font-size:13px;font-weight:550;margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
   '.pzq .pz-l3{display:block;font-size:12.5px;color:var(--pz-t2);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}' +
   '.pzq .pz-dots{display:flex;gap:4px;margin-top:9px;}.pzq .pz-dots i{height:4px;border-radius:2px;flex:1;background:var(--pz-n);}' +
+  '.pzq .pz-dots i.pz-m-robot{background:var(--pz-robot);}.pzq .pz-dots i.pz-m-lavatrice{background:var(--pz-lavatrice);}.pzq .pz-dots i.pz-m-clima{background:var(--pz-clima);}' +
   '</style>';
 
 customElements.define('casa-mgdd-schedules-card', SchedulesCard);
