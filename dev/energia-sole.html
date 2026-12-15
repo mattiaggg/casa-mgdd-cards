@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Harness · previsione sole (laundry-card block: sole)</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@mdi/font@7.4.47/css/materialdesignicons.min.css">
+<style>
+  body { margin: 0; background: #eef0f3; font-family: Inter, -apple-system, "Segoe UI", sans-serif;
+    --primary-text-color: #1c1c1e; --secondary-text-color: #6b6f76; --divider-color: rgba(0,0,0,.08);
+    --card-background-color: #fff; }
+  body.dark { background: #111214; --primary-text-color: #e8e8ea; --secondary-text-color: #9a9da3;
+    --divider-color: rgba(255,255,255,.1); --card-background-color: #1c1d20; }
+  .bar { display: flex; gap: 8px; padding: 10px 16px; font-size: 12px; flex-wrap: wrap; }
+  #host { padding: 16px; max-width: 800px; }
+  ha-icon { display: inline-flex; align-items: center; justify-content: center; }
+  ha-icon i { font-size: var(--mdc-icon-size, 24px); line-height: 1; }
+</style>
+</head>
+<body class="dark">
+<div class="bar">
+  <button data-f="veri">Dati veri 15/12 ore 15:30</button>
+  <button data-f="normale">Fixture lavatrici (sole pieno)</button>
+  <button data-f="assente">Dati assenti</button>
+  <button data-f="scaduta">Simulazione scaduta</button>
+  <button id="dark">Chiaro / scuro</button>
+  <button data-w="800">800 px (vista Energy)</button>
+  <button data-w="380">380 px (telefono)</button>
+</div>
+<div id="host"></div>
+<script>
+  window.customCards = window.customCards || [];
+  customElements.define('ha-icon', class extends HTMLElement {
+    connectedCallback() { this.innerHTML = '<i class="mdi mdi-' + (this.getAttribute('icon') || '').replace('mdi:', '') + '"></i>'; }
+  });
+</script>
+<script src="lavatrici-fixture.js"></script>
+<script>
+  // Attributi veri di sensor.lavatrici_piano / _batteria / _storico letti da HA il 2026-12-15 alle ~15:30
+  (function () {
+    const ora = '2026-12-15T15:30:00+01:00';
+    const st = (state, attributes) => ({ state: String(state), attributes: attributes || {}, last_updated: ora });
+    const giorni = [
+      { data: '2026-12-15', nome: 'Mar', fasce: ['partlycloudy', 'partlycloudy', 'partlycloudy'], meteo: 'partlycloudy', kwh: 6.17, colore: 'rosso', fabbisogno: 16.8, lavaggi: ['cotoni', 'cotoni'], migliore: false, soc_alba: 0, picco: { ora: '14:00', pct: 23 } },
+      { data: '2026-12-16', nome: 'Mer', fasce: ['partlycloudy', 'partlycloudy', 'partlycloudy'], meteo: 'partlycloudy', kwh: 6.17, colore: 'rosso', fabbisogno: 15.0, lavaggi: ['delicati', 'stracci'], migliore: false, soc_alba: 0, picco: { ora: '14:00', pct: 23 } },
+      { data: '2026-12-17', nome: 'Gio', fasce: ['cloudy', 'cloudy', 'cloudy'], meteo: 'cloudy', kwh: 4.23, colore: 'rosso', fabbisogno: 10.1, lavaggi: [], migliore: false, soc_alba: 0, picco: { ora: '14:00', pct: 10 } },
+      { data: '2026-12-18', nome: 'Ven', fasce: ['rainy', 'rainy', 'rainy'], meteo: 'rainy', kwh: 2.82, colore: 'rosso', fabbisogno: 10.1, lavaggi: [], migliore: false, soc_alba: 0, picco: { ora: '13:00', pct: 2 } },
+      { data: '2026-12-19', nome: 'Sab', fasce: ['rainy', 'rainy', 'cloudy'], meteo: 'rainy', kwh: 3.29, colore: 'rosso', fabbisogno: 10.1, lavaggi: [], migliore: false, soc_alba: 0, picco: { ora: '13:00', pct: 4 } },
+      { data: '2026-12-20', nome: 'Dom', fasce: ['rainy', 'rainy', 'rainy'], meteo: 'rainy', kwh: 2.82, colore: 'rosso', fabbisogno: 10.1, lavaggi: [], migliore: false, soc_alba: 0, picco: { ora: '13:00', pct: 2 } },
+    ];
+    const date = ['2026-11-30', '2026-12-01', '2026-12-02', '2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06', '2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12', '2026-12-13', '2026-12-14'];
+    const stime = [4.1, 7.78, 7.9, 8.54, 8.69, 7.85, 8.74, 8.69, 7.99, 7.99, 5.74, 5.81, 6.9, 4.88, 6.18];
+    const reali = [3.6, 8.8, 9.4, 9.3, 9.0, 8.7, 8.4, 8.2, 6.2, 3.6, 6.0, 6.9, 8.2, 3.4, 6.1];
+    const tetti = [9.1, 9.1, 9.1, 9.4, 9.4, 9.4, 9.4, 9.4, 9.4, 9.4, 9.4, 9.4, 9.4, 9.4, 9.4];
+    const P = 'partlycloudy', S = 'sunny', C = 'cloudy';
+    const fasce = [[C, C, C], [P, S, S], [S, S, S], [S, S, S], [S, S, S], [P, S, S], [S, S, S], [S, S, S], [P, P, P], [P, P, P], [P, P, P], [P, P, P], [P, P, S], [C, C, P], [P, P, P]];
+    const storico = date.map((d, i) => ({ data: d, fasce: fasce[i], stima: stime[i], reale: reali[i], tetto: tetti[i] }));
+    const piano = st('rosso', {
+      aggiornato: '2026-12-15T06:00:00.180513+01:00', meteo_ok: true, giorni,
+      assegnazioni: [
+        { cat: 'cotoni', data: '2026-12-15', kwh: 3.33, enel_extra: 3.3, sconsigliato: true },
+        { cat: 'cotoni', data: '2026-12-15', kwh: 3.33, enel_extra: 3.3, sconsigliato: true },
+        { cat: 'delicati', data: '2026-12-16', kwh: 2.54, enel_extra: 2.5, sconsigliato: true },
+        { cat: 'stracci', data: '2026-12-16', kwh: 2.33, enel_extra: 2.3, sconsigliato: true },
+      ],
+      accuratezza: { errore_pct: 15.3, giorni: storico.map((r) => ({ data: r.data, stima: r.stima, reale: r.reale })) },
+      parametri: {
+        tetto: 9.399999999999864, consumo_fisso: 10.1, notturno_kw: 0.22, capacita: 13.5,
+        coeff: { sunny: 0.948, partlycloudy: 0.656, cloudy: 0.45, rainy: 0.3, altro: 0.25 },
+        profilo: [0.25, 0.221, 0.217, 0.209, 0.214, 0.232, 0.273, 0.525, 0.325, 0.303, 0.576, 0.425, 0.401, 0.338, 0.396, 0.307, 0.326, 0.301, 0.401, 0.944, 1.24, 0.906, 0.465, 0.334],
+        alba: 7.75, tramonto: 16.416666666666668, consumi: { cotoni: 3.33, stracci: 2.33, delicati: 2.54, sintetici: 2.67 },
+      },
+    });
+    const batteria = st(8, {
+      aggiornato: '2026-12-15T15:00:00.479410+01:00', inizio: '2026-12-15T15:00:00+01:00',
+      fonti: 'SBBBEEEEEEEEEEEEESSSSSSSSBBBBBEEEEEEEEEEESSSSSSSSBBBEEEEEEEEEEEEEESSSSSSSEEEEEEEEEEEEEEEEESSSSSSSBEEEEEEEEEEEEEEEESSSSSSSEEEEEEEE',
+      soc: [8, 6, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 5, 10, 16, 20, 23, 23, 21, 18, 16, 9, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 4, 7, 9, 10, 9, 7, 5, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3, 4, 4, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0],
+      enel_ore: [0, 0, 0, 0, 0.89, 1.24, 0.91, 0.47, 0.33, 0.25, 0.22, 0.22, 0.21, 0.21, 0.23, 0.27, 0.53, 0.02, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.09, 0.91, 0.47, 0.33, 0.25, 0.22, 0.22, 0.21, 0.21, 0.23, 0.27, 0.53, 0.12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0.69, 1.24, 0.91, 0.47, 0.33, 0.25, 0.22, 0.22, 0.21, 0.21, 0.23, 0.27, 0.53, 0.19, 0, 0.14, 0, 0, 0, 0, 0, 0.24, 0.3, 0.4, 0.94, 1.24, 0.91, 0.47, 0.33, 0.25, 0.22, 0.22, 0.21, 0.21, 0.23, 0.27, 0.53, 0.17, 0, 0.02, 0, 0, 0, 0, 0, 0, 0.22, 0.4, 0.94, 1.24, 0.91, 0.47, 0.33, 0.25, 0.22, 0.22, 0.21, 0.21, 0.23, 0.27, 0.53, 0.19, 0, 0.14, 0, 0, 0, 0, 0, 0.24, 0.3, 0.4, 0.94, 1.24, 0.91, 0.47, 0.33],
+      enel_tot: 35.1, esaurimento: '2026-12-15T19:00:00+01:00', eventi: [],
+    });
+    window.LD_FIXTURE.veri = {
+      'sensor.lavatrici_piano': piano,
+      'sensor.lavatrici_batteria': batteria,
+      'sensor.lavatrici_storico': st(15, { giorni: storico }),
+      'sensor.powerwall3_solar_export_today': st('3.1', { unit_of_measurement: 'kWh' }),
+    };
+    window.LD_FIXTURE.veri_ora = ora;
+  })();
+</script>
+<script src="../casa-mgdd-cards.js"></script>
+<script>
+  const el = document.createElement('casa-mgdd-laundry-card');
+  el.setConfig({ type: 'custom:casa-mgdd-laundry-card', block: 'sole' });
+  document.getElementById('host').appendChild(el);
+  let dark = true;
+  let fixture = 'veri';
+  function apply() {
+    const states = Object.assign({}, LD_FIXTURE[fixture]);
+    // la fixture lavatrici non ha il prodotto di oggi: 4,2 kWh alle 12
+    if (fixture !== 'veri' && !states['sensor.powerwall3_solar_export_today']) states['sensor.powerwall3_solar_export_today'] = { state: '4.2', attributes: {}, last_updated: LD_FIXTURE.ora };
+    el.hass = { states, themes: { darkMode: dark }, language: 'it', _ora: fixture === 'veri' ? LD_FIXTURE.veri_ora : LD_FIXTURE.ora };
+  }
+  document.querySelectorAll('[data-f]').forEach((b) => b.addEventListener('click', () => { fixture = b.dataset.f; apply(); }));
+  document.querySelectorAll('[data-w]').forEach((b) => b.addEventListener('click', () => { document.getElementById('host').style.maxWidth = b.dataset.w + 'px'; }));
+  document.getElementById('dark').addEventListener('click', () => { dark = !dark; document.body.classList.toggle('dark', dark); apply(); });
+  apply();
+</script>
+</body>
+</html>

@@ -14,7 +14,7 @@
  * casa-mgdd-purifier-tile-card, casa-mgdd-temperature-card,
  * casa-mgdd-robot-schedule-card, casa-mgdd-schedules-card.
  *
- * Version: 1.125.7
+ * Version: 1.126.0
  */
 
 // Inter, chiesto una volta sola per pagina.
@@ -14433,6 +14433,134 @@ LD_BLOCKS.pagina = function () {
     '<div class="ldp-bot">' + P.obiettivo.call(this) + P.ultimi.call(this) + '</div>' + P.piede.call(this) + '</div>';
 };
 
+// ----------------------------------------------------------------------------
+// Blocco `sole` (v1.126): la previsione del sole per la vista Energy. Stessi numeri
+// della pagina Lavatrici (kWh di sensor.lavatrici_piano; rete e carica massima dalla
+// simulazione di sensor.lavatrici_batteria, con _simGiorni), senza i lavaggi. In piu'
+// la striscia ora per ora di da dove arriva la corrente e i coefficienti del meteo
+// imparati dallo storico. Mockup: docs/mockup-previsione-sole-energy-2026-12-15.html.
+// ----------------------------------------------------------------------------
+const LD_METEO_IT = { sunny: 'Sereno', partlycloudy: 'Poco nuvoloso', cloudy: 'Nuvoloso', rainy: 'Pioggia', altro: 'Altro' };
+// giorni dello stesso meteo che servono per imparare un coefficiente (macro_impara_coeff)
+const LD_COEFF_MIN = 3;
+
+// Condizione piu' frequente delle fasce 10/13/16; a pari merito quella centrale.
+// Copia di macro_dominante (lavatrici.jinja): qui serve solo a contare i giorni per meteo.
+function ldDominante(f) {
+  if (!f || !f.length) return 'altro';
+  const n = {};
+  f.forEach((c) => { n[c] = (n[c] || 0) + 1; });
+  const best = Math.max(...Object.values(n));
+  const cand = Object.keys(n).filter((c) => n[c] === best);
+  if (cand.length === 1) return cand[0];
+  const centrale = f[Math.floor(f.length / 2)];
+  return cand.includes(centrale) ? centrale : cand[0];
+}
+
+LD_BLOCKS.sole = function () {
+  const label = 'Sole · prossimi giorni';
+  const g = this._piano('giorni') || [];
+  if (!g.length) return this._vuoto(label, 'Il piano non è ancora stato calcolato.');
+  const par = this._piano('parametri') || {};
+  const fisso = Number(par.consumo_fisso) || 0;
+  const coeff = par.coeff || {};
+  const now = this._now();
+  const oggi = ldIso(now);
+  const sim = LD_PAGINA._simGiorni.call(this);
+  const prodotto = this._num(this.config.prodotto);
+  const pct = (v) => (fisso > 0 ? Math.round((v / fisso) * 100) : null);
+
+  // giorni: kWh previsti, quanta parte dei consumi fissi coprono (20 tacche = 100%), rete e carica massima
+  const tiles = g.map((d) => {
+    const isOggi = d.data === oggi;
+    const fatto = isOggi && prodotto != null ? prodotto : null;
+    // se il sole di oggi ha gia' superato la stima del mattino, vale il prodotto
+    const kwh = Math.max(Number(d.kwh) || 0, fatto || 0);
+    const cop = pct(kwh);
+    const on = Math.round(Math.min(100, cop || 0) / 5);
+    const nf = fatto == null ? 0 : Math.round(Math.min(100, pct(fatto) || 0) / 5);
+    let tk = '';
+    for (let k = 0; k < 20; k++) tk += k < nf ? '<i class="on"></i>' : k < on ? '<i class="' + (fatto == null ? 'on' : 'lds-att') + '"></i>' : '<i></i>';
+    const sg = sim[d.data];
+    const enel = sg ? sg.enel : null;
+    const max = sg ? sg.max : d.picco ? d.picco.pct : null;
+    const riga = fatto != null ? '<b class="lds-fatto">' + ldNum(fatto) + '</b> fatti finora'
+      : mgddEsc(LD_METEO_IT[d.meteo] || LD_METEO_IT.altro);
+    return '<div class="ldp-day' + (isOggi ? ' ldp-oggi' : '') + '"><div class="ldp-d"><span>' + mgddEsc(d.nome) + ' ' + ldDay(d.data).getDate() + '</span>' +
+      (isOggi ? '<span class="ld-tiny">oggi</span>' : '') + '</div>' + ldMeteo(d.meteo) +
+      '<div class="ldp-k">' + ldNum(kwh) + ' <small>kWh</small></div><div class="ld-tiny lds-riga">' + riga + '</div>' +
+      '<div class="ldp-tk">' + tk + '</div><span class="ld-tiny">' + (cop == null ? '—' : 'copre il ' + cop + '%') + '</span>' +
+      '<div class="ldp-kv"><span>Rete</span><b class="lds-rete">' + (enel == null ? '—' : enel < 0.05 ? '0' : ldNum(enel) + ' kWh') + '</b></div>' +
+      '<div class="ldp-kv lds-kv2"><span>Carica<span class="lds-cx"> max</span></span><b class="lds-bat">' + (max == null ? '—' : max + '%') + '</b></div></div>';
+  }).join('');
+
+  // ora per ora: da dove arriva la corrente (S sole, B batteria, E rete) e carica simulata;
+  // le ore prima dell'inizio della simulazione sono gia' passate
+  const fonti = this._bat('fonti') || '';
+  const socA = this._bat('soc') || [];
+  const inizio = this._bat('inizio');
+  let ore;
+  if (!fonti.length || !inizio) {
+    ore = '<div class="ld-sub">Simulazione non disponibile: manca il livello della batteria o il piano è scaduto.</div>';
+  } else {
+    const t0 = new Date(inizio).getTime();
+    const idx = {};
+    for (let i = 0; i < fonti.length; i++) {
+      const t = new Date(t0 + i * 3600e3);
+      idx[ldIso(t) + '|' + t.getHours()] = i;
+    }
+    const NOME = { S: 'sole', B: 'batteria', E: 'rete' };
+    const CL = { S: 'lds-s', B: 'lds-b', E: 'lds-e' };
+    ore = '<div class="lds-ore" style="--ldp-n:' + g.length + '">' + g.map((d) => {
+      const gd = ldDay(d.data);
+      const nomeG = LD_GIORNI[gd.getDay()].slice(0, 3) + ' ' + gd.getDate();
+      let r = '';
+      const pts = [];
+      for (let h = 0; h < 24; h++) {
+        const i = idx[d.data + '|' + h];
+        const f = i == null ? null : fonti[i];
+        const s = i == null ? null : Math.round(Math.max(0, Math.min(100, Number(socA[i]) || 0)));
+        r += '<rect class="' + ((f && CL[f]) || 'lds-p') + '" x="' + (h + 0.08) + '" y="27" width=".84" height="12"><title>' + nomeG + ' · ' + mgddPad2(h) + ':00 · ' +
+          (f ? 'corrente da ' + NOME[f] + ' · carica ' + s + '%' : 'ora passata') + '</title></rect>';
+        if (s != null) pts.push((h + 0.5) + ',' + (23 - (s / 100) * 21).toFixed(2));
+      }
+      return '<div class="lds-og"><svg viewBox="0 0 24 40" preserveAspectRatio="none" aria-hidden="true">' + r +
+        '<line class="lds-zero" x1="0" x2="24" y1="23" y2="23" vector-effect="non-scaling-stroke"/>' +
+        (pts.length > 1 ? '<polyline class="lds-soc" points="' + pts.join(' ') + '" vector-effect="non-scaling-stroke"/>' : '') + '</svg>' +
+        '<div class="lds-ax"><span>00</span><span>12</span><span>23</span></div></div>';
+    }).join('') + '</div>';
+  }
+
+  // come si calcola: coefficienti del piano e giorni dello storico per meteo prevalente
+  const nG = {};
+  (this._attr(this.config.storico, 'giorni') || []).forEach((r) => {
+    if (!(Number(r.tetto) > 0)) return;
+    let k = ldDominante(r.fasce);
+    if (!(k in coeff)) k = 'altro';
+    nG[k] = (nG[k] || 0) + 1;
+  });
+  const chips = ['sunny', 'partlycloudy', 'cloudy', 'rainy', 'altro'].filter((k) => coeff[k] != null).map((k) => {
+    const n = nG[k] || 0;
+    const imp = n >= LD_COEFF_MIN;
+    return '<div class="lds-chip' + (imp ? ' lds-imp' : '') + '"><b>' + LD_METEO_IT[k] + ' ×' + Number(coeff[k]).toFixed(2).replace('.', ',') + '</b><span>' +
+      (imp ? 'imparato · ' + n + ' giorni' : 'di partenza · ' + n + (n === 1 ? ' giorno' : ' giorni') + ' su ' + LD_COEFF_MIN) + '</span></div>';
+  }).join('');
+  const agg = this._piano('aggiornato');
+  const da = agg ? new Date(agg) : null;
+  const quando = da ? (ldIso(da) === oggi ? 'oggi' : LD_GIORNI[da.getDay()].slice(0, 3) + ' ' + da.getDate()) + ' alle ' + ldHM(da) : '—';
+  const come = '<details class="lds-come"' + (this._ldsCome ? ' open' : '') + '><summary class="ld-tiny">Come si calcola · tetto ' + ldNum(Number(par.tetto) || 0) +
+    ' kWh × meteo delle 10, 13 e 16</summary><div class="lds-chips">' + chips + '</div><div class="ld-tiny">Tetto = il giorno con più sole degli ultimi 15. ' +
+    'Ogni giorno vale il tetto per la media dei coefficienti del meteo previsto alle 10, 13 e 16. Ogni sera alle 23:55 si salvano stima e prodotto vero: con almeno ' +
+    LD_COEFF_MIN + ' giorni dello stesso meteo il coefficiente diventa la media prodotto/tetto di quei giorni. Piano calcolato ' + quando + ', meteo iLMeteo.</div></details>';
+
+  const right = '<div class="ldp-wk-r">' + (this._piano('meteo_ok') === false ? this._pill('r', 'meteo non disponibile') : '') +
+    '<span class="ld-tiny lds-spieg">quanta parte dei consumi fissi (' + ldNum(fisso) + ' kWh) copre</span>' + LD_PAGINA._affidabilita.call(this) + '</div>';
+  return this._card('lds', label, right,
+    '<div class="ldp-week" style="--ldp-n:' + g.length + '">' + tiles + '</div>' +
+    '<div class="ld-hd lds-ore-hd"><span class="ld-lbl">Ora per ora · da dove arriva la corrente</span><div class="ldp-leg"><span><i class="lds-s"></i>sole</span>' +
+    '<span><i class="lds-b"></i>batteria</span><span><i class="lds-e"></i>rete</span><span><i class="lds-l"></i>carica</span></div></div>' + ore + come);
+};
+
 const LD_STYLES_PAGINA = LD_STYLES.replace('</style>',
   '.ldq .ldp{container-type:inline-size;max-width:1500px;margin:0 auto;padding:16px;display:flex;flex-direction:column;gap:14px;font-variant-numeric:tabular-nums;}' +
   '.ldq .ldp ha-icon{--mdc-icon-size:20px;width:20px;height:20px;display:inline-flex;flex:none;}' +
@@ -14606,11 +14734,43 @@ const LD_STYLES_PAGINA = LD_STYLES.replace('</style>',
   '.ldq .ldp-cv-row>div{padding:0 2px;}.ldq .ldp-cv-s .ldp-cv-x{display:none;}.ldq .ldp-cv-d b,.ldq .ldp-cv-e b{font-size:11.5px;}.ldq .ldp-cv-e small{display:none;}.ldq .ldp-cv{flex-basis:140px;min-height:140px;}.ldq .ldp-leg{display:none;}}' +
   '</style>');
 
+// Blocco `sole`: giorni e tacche della pagina, coi colori sole/batteria/rete delle card energia.
+const LD_STYLES_SOLE = LD_STYLES_PAGINA.replace('</style>',
+  '.ldq .lds{container-type:inline-size;font-variant-numeric:tabular-nums;--lds-sun:#E08A00;--lds-bat:#0FB57E;--lds-grid:#0EA5E9;}' +
+  '.ldq.ld-dark .lds{--lds-sun:#D27B00;--lds-bat:#00AE6F;--lds-grid:#0099E4;}' +
+  '.ldq .lds .ldp-tk{--ldp-tc:var(--lds-sun);}' +
+  '.ldq .lds .ldp-tk i.lds-att{background:repeating-linear-gradient(135deg,var(--lds-sun) 0 2px,color-mix(in srgb,var(--lds-sun) 30%,transparent) 2px 4px);}' +
+  '.ldq .lds-riga{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:-3px;}' +
+  '.ldq .lds-fatto{color:var(--lds-sun);}' +
+  '.ldq .lds .ldp-kv b.lds-rete{color:var(--lds-grid);}.ldq .lds .ldp-kv b.lds-bat{color:var(--lds-bat);}' +
+  '.ldq .lds .ldp-kv.lds-kv2{border-top:none;padding-top:0;}' +
+  '.ldq .lds .ldp-week{gap:8px;}.ldq .lds .ldp-day{padding:11px 10px 12px;}' +
+  '.ldq .lds .ldp-kv span{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;}' +
+  '.ldq .lds-ore-hd{margin:16px 0 8px;flex-wrap:wrap;}' +
+  '.ldq .lds-ore{display:grid;grid-template-columns:repeat(var(--ldp-n,6),minmax(0,1fr));gap:10px;}' +
+  '.ldq .lds-og svg{display:block;width:100%;height:42px;overflow:visible;}' +
+  '.ldq .lds-s{fill:var(--lds-sun);background:var(--lds-sun);}.ldq .lds-b{fill:var(--lds-bat);background:var(--lds-bat);}.ldq .lds-e{fill:var(--lds-grid);background:var(--lds-grid);}' +
+  '.ldq .lds-p{fill:var(--ld-neutral);}.ldq.ld-dark .lds-p{fill:rgba(255,255,255,.08);}' +
+  '.ldq .ldp-leg i.lds-l{height:2px;border-radius:1px;vertical-align:3px;background:var(--ld-t1);}' +
+  '.ldq .lds-soc{fill:none;stroke:var(--ld-t1);stroke-width:1.4;stroke-linejoin:round;opacity:.85;}' +
+  '.ldq .lds-zero{stroke:var(--ld-div);stroke-width:1;}' +
+  '.ldq .lds-ax{display:flex;justify-content:space-between;font-size:10px;color:var(--ld-t2);margin-top:3px;opacity:.75;}' +
+  '.ldq .lds-come{margin-top:14px;padding-top:11px;border-top:1px solid var(--ld-div);}' +
+  '.ldq .lds-come summary{cursor:pointer;list-style:none;}.ldq .lds-come summary::-webkit-details-marker{display:none;}' +
+  '.ldq .lds-come summary::before{content:"›";display:inline-block;width:10px;transition:transform .15s;}.ldq .lds-come[open] summary::before{transform:rotate(90deg);}' +
+  '.ldq .lds-chips{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0 8px;}' +
+  '.ldq .lds-chip{background:var(--ld-neutral);border-radius:10px;padding:6px 10px;font-size:12px;}' +
+  '.ldq .lds-chip b{display:block;font-weight:650;}.ldq .lds-chip span{font-size:10.5px;color:var(--ld-t2);}.ldq .lds-chip.lds-imp span{color:var(--ld-g2);}' +
+  // telefono: giorni e ore su due righe da tre, senza la spiegazione in testata; la legenda resta
+  '@container (max-width:640px){.ldq .lds-ore{grid-template-columns:repeat(3,minmax(0,1fr));}.ldq .lds .lds-spieg,.ldq .lds .lds-cx{display:none;}' +
+  '.ldq .lds .ldp-leg{display:flex;flex-wrap:wrap;gap:4px 12px;}.ldq .lds .ld-hd .ld-lbl{white-space:nowrap;}}' +
+  '</style>');
+
 customElements.define('casa-mgdd-laundry-card', LaundryCard);
 window.customCards.push({
   type: 'casa-mgdd-laundry-card',
   name: 'Casa MGDD Lavatrici',
-  description: 'Pianificatore lavatrici: tutta la dashboard in una card (block: pagina, per una vista panel) oppure un blocco per card (block: testata, oggi, batteria, enel, se-lavassi, gemini, settimana, grafico, perche, obiettivo, ultimi, programmi, stima). Legge i sensori sensor.lavatrici_*. Config via YAML.',
+  description: 'Pianificatore lavatrici: tutta la dashboard in una card (block: pagina, per una vista panel) oppure un blocco per card (block: testata, oggi, batteria, enel, se-lavassi, gemini, settimana, grafico, perche, obiettivo, ultimi, programmi, stima; block: sole = previsione del sole per la vista Energy). Legge i sensori sensor.lavatrici_*. Config via YAML.',
 });
 
 // ===== casa-mgdd-monitor-card.js =====
