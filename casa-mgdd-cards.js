@@ -14,7 +14,7 @@
  * casa-mgdd-purifier-tile-card, casa-mgdd-temperature-card,
  * casa-mgdd-robot-schedule-card, casa-mgdd-schedules-card.
  *
- * Version: 1.125.3
+ * Version: 1.125.4
  */
 
 // Inter, chiesto una volta sola per pagina.
@@ -14891,7 +14891,8 @@ function monStart(r) {
 //    size ('' | 'md' | 'sm' | 'xs'), start / end (gradi, 0 = a destra, senso
 //    orario), n (tacche), gap (0-1), col(x) (colore CSS della tacca che vale x),
 //    marks [valori segnati con ▲ fuori dall'arco], needle, ruler, solid (arco
-//    continuo), segs [[conteggio, colore]] (arco pieno diviso in parti), vcls.
+//    continuo), segs [[conteggio, colore]] (arco pieno diviso in parti), vcls,
+//    thr [[valore, colore]] (soglie: tacchetta colorata fuori dall'arco).
 function monGauge(o) {
   const st = o.start != null ? o.start : 135;
   const en = o.end != null ? o.end : 405;
@@ -14909,9 +14910,10 @@ function monGauge(o) {
   const P = (r, a) => (100 + r * Math.cos(rad(a))).toFixed(2) + ' ' + (100 + r * Math.sin(rad(a))).toFixed(2);
   const bottom = full ? 100 + R : Math.max(100 + R * Math.sin(rad(st)), 100 + R * Math.sin(rad(en)), o.needle ? 114 : 100);
   const marks = (o.marks || []).filter((m) => m != null && isFinite(m));
+  const thr = (o.thr || []).filter((m) => m && m[0] != null && isFinite(m[0]) && m[0] > min && m[0] < max);
   // i gauge grandi hanno sempre il margine per ▲ e scala, cosi' in una fila di
   // card stanno tutti alla stessa altezza anche senza segni (v1.112.1)
-  const pad = o.ruler || marks.length || !o.size ? 14 : 6;
+  const pad = o.ruler || marks.length || thr.length || !o.size ? 14 : 6;
   const vbY = 100 - R - pad;
   const vbH = bottom - (100 - R) + pad * 2;
   const col = o.col || (() => 'var(--ac)');
@@ -14958,6 +14960,10 @@ function monGauge(o) {
         '" stroke="var(--fa)" stroke-width="' + (k % 7 ? 0.8 : 1.4) + '" stroke-linecap="round"></line>';
     }
   }
+  thr.forEach((m) => {
+    svg += '<line x1="' + P(R + 3, ang(m[0])).replace(' ', '" y1="') + '" x2="' + P(R + 12, ang(m[0])).replace(' ', '" y2="') +
+      '" stroke="' + m[1] + '" stroke-width="2.4" stroke-linecap="round"></line>';
+  });
   marks.forEach((m) => {
     const a = ang(m);
     svg += '<path d="M' + P(R + 3, a) + ' L' + P(R + 11, a - 3.2) + ' L' + P(R + 11, a + 3.2) + 'Z" fill="var(--mu)"></path>';
@@ -15001,6 +15007,13 @@ function monZones(z) {
 // Sfumatura fra due colori lungo la scala (color-mix: iOS 16.2+, Chrome 111+).
 function monRamp(a, b, min, max) {
   return (x) => 'color-mix(in srgb,' + b + ' ' + Math.round(Math.max(0, Math.min(1, (x - min) / (max - min))) * 100) + '%,' + a + ')';
+}
+
+// Colore unico dei gauge del sistema (v1.125.4): sfumatura blu→viola sotto la
+// soglia, poi giallo da warn e rosso da crit (null = soglia assente).
+function monScale(min, warn, crit) {
+  const ramp = monRamp('var(--ac)', 'var(--vi)', min, warn != null ? warn : crit);
+  return (x) => (crit != null && x >= crit ? 'var(--crit)' : warn != null && x >= warn ? 'var(--warn)' : ramp(x));
 }
 
 class MonitorCard extends HTMLElement {
@@ -15619,12 +15632,13 @@ class MonitorCard extends HTMLElement {
     d.setHours(0, 0, 0, 0);
     if (c.page === 'sistema') {
       const [r, r2] = await Promise.all([
-        this._statsWS([c.host.cpu, c.host.cpu_temp], 'hour', now - 24 * 3600000, ['mean', 'max']),
+        this._statsWS([c.host.cpu, c.host.cpu_temp, c.host.memory], 'hour', now - 24 * 3600000, ['mean', 'max']),
         this._statsWS([c.backup.size], 'day', d.getTime() - 13 * 86400000, ['max']),
       ]);
       if (r) {
         out.cpu = r[c.host.cpu] || null;
         out.temp = r[c.host.cpu_temp] || null;
+        out.mem = (c.host.memory && r[c.host.memory]) || null;
       }
       if (r2) out.size = r2[c.backup.size] || null;
     } else if (c.page === 'rete') {
@@ -15907,12 +15921,14 @@ class MonitorCard extends HTMLElement {
     );
   }
 
-  _spark(rows, w, h) {
+  // lo / hi: scala verticale (default 0-100, come i gauge in %)
+  _spark(rows, w, h, lo, hi) {
     const vals = (rows || []).map((r) => r.mean).filter((v) => v != null);
     if (vals.length < 2) return '<div class="mn-spark-empty">statistiche non ancora disponibili</div>';
-    const max = Math.max(100, Math.max.apply(null, vals));
+    const min = Math.min(lo || 0, Math.min.apply(null, vals));
+    const max = Math.max(hi || 100, Math.max.apply(null, vals));
     const step = w / (vals.length - 1);
-    const pts = vals.map((v, i) => (i * step).toFixed(1) + ',' + (h - 4 - (v / max) * (h - 8)).toFixed(1)).join(' ');
+    const pts = vals.map((v, i) => (i * step).toFixed(1) + ',' + (h - 4 - ((v - min) / (max - min || 1)) * (h - 8)).toFixed(1)).join(' ');
     return '<svg class="mn-spark" viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none" aria-hidden="true"><polyline fill="none" stroke="var(--ac)" stroke-width="2" vector-effect="non-scaling-stroke" points="' + pts + '"></polyline></svg>';
   }
 
@@ -15942,20 +15958,26 @@ class MonitorCard extends HTMLElement {
     const T = c.thresholds;
     const st = this._stats || {};
     const tiles = [];
+    // v1.125.4: i quattro gauge hanno lo stesso disegno (40 tacche, arco di 270°),
+    // lo stesso colore (monScale), le soglie segnate sull'arco, il ▲ del picco
+    // 24 h e lo stesso piede a due colonne; sparkline 24 h dove c'e' storia
+    const foot = (a, b) => '<div class="mn-kv mn-foot"><span>' + a + '</span><span>' + b + '</span></div>';
+    const nodata = foot('ultime 24 h', 'statistiche non ancora disponibili');
 
     // CPU
     const cpu = this._num(H.cpu);
     const pk = this._peak(st.cpu);
+    const cavg = this._avg(st.cpu);
     tiles.push(
       '<div class="mn-card" data-more="' + mgddEsc(H.cpu) + '">' +
       '<div class="mn-row"><h2 class="mn-h2s">Processore</h2><span class="mn-small">' + mgddEsc(H.cpu_label || '') + '</span></div>' +
       monGauge({
         v: cpu, max: 100, unit: '%', label: 'adesso', aria: 'Processore', marks: pk ? [pk.v] : [],
-        col: (x) => (x >= T.cpu ? 'var(--crit)' : monRamp('var(--ac)', 'var(--vi)', 0, T.cpu)(x)),
+        thr: [[T.cpu, 'var(--crit)']], col: monScale(0, null, T.cpu),
         vcls: cpu != null && cpu >= T.cpu ? 'warn' : '',
       }) +
       this._spark(st.cpu, 240, 40) +
-      '<span class="mn-small mn-foot">' + (pk ? 'ultime 24 h · picco ' + monNum(pk.v) + ' % alle ' + monHM(pk.t) : 'ultime 24 h') + '</span>' +
+      (pk ? foot('picco <strong>' + monNum(pk.v) + ' %</strong> alle ' + monHM(pk.t), 'media 24 h <strong>' + monNum(cavg) + ' %</strong>') : nodata) +
       this._id(H.cpu) + '</div>'
     );
 
@@ -15970,11 +15992,13 @@ class MonitorCard extends HTMLElement {
       (tc === 'crit' ? 'critica' : tc === 'warn' ? 'alta' : tc === 'ok' ? 'normale' : '') + '</span></div>' +
       monGauge({
         v: t, min: T.temp_min, max: T.temp_max, unit: '°C', dec: t != null && t % 1 ? 1 : 0, aria: 'Temperatura CPU',
-        label: 'soglie ' + T.cpu_temp_warn + ' / ' + T.cpu_temp_crit, needle: true, ruler: true, marks: tpk ? [tpk.v] : [],
-        col: monZones([[T.cpu_temp_warn, 'var(--ok)'], [T.cpu_temp_crit, 'var(--warn)'], [T.temp_max, 'var(--crit)']]),
+        label: 'soglie ' + T.cpu_temp_warn + ' / ' + T.cpu_temp_crit, marks: tpk ? [tpk.v] : [],
+        thr: [[T.cpu_temp_warn, 'var(--warn)'], [T.cpu_temp_crit, 'var(--crit)']],
+        col: monScale(T.temp_min, T.cpu_temp_warn, T.cpu_temp_crit),
         vcls: tc === 'ok' ? '' : tc,
       }) +
-      '<span class="mn-small mn-foot">' + (avg != null ? 'media 24 h ' + monNum(avg) + ' °C · massima ' + monNum(tpk ? tpk.v : null) + ' °C' : 'ultime 24 h: statistiche non ancora disponibili') + '</span>' +
+      this._spark(st.temp, 240, 40, T.temp_min, T.temp_max) +
+      (avg != null ? foot('media 24 h <strong>' + monNum(avg) + ' °C</strong>', 'massima <strong>' + monNum(tpk ? tpk.v : null) + ' °C</strong>') : nodata) +
       this._id(H.cpu_temp) + '</div>'
     );
 
@@ -15983,16 +16007,18 @@ class MonitorCard extends HTMLElement {
     const mf = this._gb(H.memory_free);
     let mp = this._num(H.memory);
     if (mp == null && mu != null && mf != null && mu + mf > 0) mp = (100 * mu) / (mu + mf);
+    const mpk = this._peak(st.mem);
     tiles.push(
       '<div class="mn-card" data-more="' + mgddEsc(H.memory) + '">' +
       '<div class="mn-row"><h2 class="mn-h2s">Memoria</h2><span class="mn-small">' + (mu != null && mf != null ? monNum(mu + mf, 1) + ' GB' : '') + '</span></div>' +
       monGauge({
-        v: mp, max: 100, unit: '%', solid: true, aria: 'Memoria',
+        v: mp, max: 100, unit: '%', aria: 'Memoria', marks: mpk ? [mpk.v] : [],
         label: mu != null && mf != null ? monNum(mu, 1) + ' di ' + monNum(mu + mf, 1) + ' GB' : '',
-        col: (x) => (x >= T.memory ? 'var(--warn)' : 'var(--ac)'),
+        thr: [[T.memory, 'var(--warn)']], col: monScale(0, T.memory, null),
         vcls: mp != null && mp >= T.memory ? 'warn' : '',
       }) +
-      '<div class="mn-kv mn-foot"><span><strong>' + monNum(mu, 1) + ' GB</strong> in uso</span><span><strong>' + monNum(mf, 1) + ' GB</strong> libera</span></div>' +
+      (H.memory ? this._spark(st.mem, 240, 40) : '') +
+      foot('<strong>' + monNum(mu, 1) + ' GB</strong> in uso', '<strong>' + monNum(mf, 1) + ' GB</strong> libera') +
       this._id(H.memory + ' · ' + (H.memory_used || '').replace('sensor.system_monitor', '') + ' · ' + (H.memory_free || '').replace('sensor.system_monitor', '')) + '</div>'
     );
 
@@ -16004,12 +16030,12 @@ class MonitorCard extends HTMLElement {
       '<div class="mn-card" data-more="' + mgddEsc(H.disk_use) + '">' +
       '<div class="mn-row"><h2 class="mn-h2s">Disco</h2><span class="mn-small">' + (dp != null ? monNum(du + df) + ' GB' : '') + '</span></div>' +
       monGauge({
-        v: dp, max: 100, unit: '%', n: 30, gap: 0.38, aria: 'Disco',
+        v: dp, max: 100, unit: '%', aria: 'Disco',
         label: dp != null ? monNum(du) + ' di ' + monNum(du + df) + ' GB' : '',
-        col: monZones([[T.disk, 'var(--ac)'], [100, 'var(--warn)']]),
+        thr: [[T.disk, 'var(--warn)']], col: monScale(0, T.disk, null),
         vcls: dp != null && dp >= T.disk ? 'warn' : '',
       }) +
-      '<div class="mn-kv mn-foot"><span><strong>' + monNum(du) + ' GB</strong> usati</span><span><strong>' + monNum(df) + ' GB</strong> liberi</span></div>' +
+      foot('<strong>' + monNum(du) + ' GB</strong> usati', '<strong>' + monNum(df) + ' GB</strong> liberi') +
       this._id(H.disk_use + ' · ' + (H.disk_free || '').replace('sensor.system_monitor', '')) + '</div>'
     );
     return '<section class="mn-grid g4" aria-label="Host">' + tiles.join('') + '</section>';
@@ -16156,15 +16182,14 @@ class MonitorCard extends HTMLElement {
       }
       const cpu = a.cpu ? this._num(a.cpu) : null;
       const mem = a.mem ? this._num(a.mem) : null;
-      // RAM: 24 tacche sulla scala 0-25 %; CPU: mezzo arco piccolo accanto al numero
+      // CPU e RAM: stessa barra a 24 tacche (v1.125.4; prima la CPU era un mezzo
+      // arco minuscolo); CPU sulla scala 0-100 %, RAM sulla 0-25 %
       const memBar = mem != null
-        ? '<div class="mn-mbar">' + monLin(mem, 25, 24, (x) => (x >= 20 ? 'var(--warn)' : monRamp('var(--ac)', 'var(--vi)', 0, 25)(x))) + '<span>' + monNum(mem, 1) + ' %</span></div>'
+        ? '<div class="mn-mbar">' + monLin(mem, 25, 24, monScale(0, 20, null)) + '<span>' + monNum(mem, 1) + ' %</span></div>'
         : '<span class="mn-fa">—</span>';
       const cpuCell = cpu != null
-        ? '<div class="mn-mbar">' + monGauge({
-          v: cpu, max: 100, size: 'xs', start: 180, end: 360, n: 12, gap: 0.25, aria: 'CPU ' + a.name,
-          col: monZones([[50, 'var(--ac)'], [T.cpu, 'var(--warn)'], [100, 'var(--crit)']]),
-        }) + '<span>' + monNum(cpu, 1) + ' %</span></div>'
+        ? '<div class="mn-mbar" role="img" aria-label="' + mgddEsc('CPU ' + a.name + ': ' + monNum(cpu, 1) + ' %') + '">' +
+          monLin(cpu, 100, 24, monScale(0, 50, T.cpu)) + '<span>' + monNum(cpu, 1) + ' %</span></div>'
         : '<span class="mn-fa">—</span>';
       rows.push(
         '<tr data-more="' + mgddEsc(a.mem || a.run || a.upd) + '"><td class="nm">' + mgddEsc(a.name) + this._id(a.upd) + '</td><td class="mn-mu">' + ver + '</td><td>' + stato + '</td>' +
@@ -16175,7 +16200,7 @@ class MonitorCard extends HTMLElement {
     return (
       '<section class="mn-card c14"><div class="mn-row"><h2 class="mn-h2">App</h2><span class="mn-note">' + sc.apps.length + ' installate · ' +
       running + ' di ' + mon + ' monitorate in esecuzione</span></div>' +
-      '<div class="mn-tbl"><table><thead><tr><th>App</th><th>Versione</th><th>Stato</th><th>CPU</th><th class="w30">RAM (scala 0–25 %)</th></tr></thead><tbody>' +
+      '<div class="mn-tbl"><table><thead><tr><th>App</th><th>Versione</th><th>Stato</th><th class="w25">CPU (scala 0–100 %)</th><th class="w25">RAM (scala 0–25 %)</th></tr></thead><tbody>' +
       rows.join('') + '</tbody></table></div>' +
       '<p class="mn-info">CPU, RAM e stato vengono dai sensori <span class="mn-mono">*_cpu_percent</span> / <span class="mn-mono">*_memory_percent</span> / <span class="mn-mono">binary_sensor.*_running</span> dell’integrazione Supervisor, oggi attivi per ' + mon + ' app su ' + sc.apps.length + '. La RAM è in percentuale della memoria dell’host.</p>' +
       '</section>'
@@ -16280,6 +16305,9 @@ class MonitorCard extends HTMLElement {
     const du = this._gb(H.disk_use);
     const df = this._gb(H.disk_free);
     const dp = du != null && df != null && du + df > 0 ? (100 * du) / (du + df) : null;
+    const cpk = this._peak(st.cpu);
+    const tpk = this._peak(st.temp);
+    const mpk = this._peak(st.mem);
     const tile = (k, g, extra, more) =>
       '<div class="mn-card mn-pt" data-more="' + mgddEsc(more) + '"><span class="mn-small">' + k + '</span>' + g + (extra || '') + '</div>';
 
@@ -16314,23 +16342,26 @@ class MonitorCard extends HTMLElement {
       '<header class="mn-phead"><h1 class="mn-h1">HA Monitor</h1><span class="mn-time">' + monHM(Date.now()) + '</span></header>' +
       banner +
       '<div class="mn-p2">' +
+      // v1.125.4: stesso gauge della pagina larga e una sola riga di testo sotto
+      // ogni tile (prima la CPU aveva la sparkline e le altre no)
       tile('CPU', monGauge({
-        v: cpu, max: 100, unit: '%', aria: 'CPU', marks: (() => { const p = this._peak(st.cpu); return p ? [p.v] : []; })(),
-        col: (x) => (x >= T.cpu ? 'var(--crit)' : monRamp('var(--ac)', 'var(--vi)', 0, T.cpu)(x)),
+        v: cpu, max: 100, unit: '%', aria: 'CPU', marks: cpk ? [cpk.v] : [],
+        thr: [[T.cpu, 'var(--crit)']], col: monScale(0, null, T.cpu),
         vcls: cpu != null && cpu >= T.cpu ? 'warn' : '',
-      }), this._spark(st.cpu, 140, 28).replace('class="mn-spark"', 'class="mn-spark s"'), H.cpu) +
+      }), '<span class="mn-small mn-c">' + (cpk ? 'picco ' + monNum(cpk.v) + ' % alle ' + monHM(cpk.t) : 'adesso') + '</span>', H.cpu) +
       tile('Temperatura', monGauge({
-        v: t, min: T.temp_min, max: T.temp_max, unit: '°C', dec: t != null && t % 1 ? 1 : 0, needle: true, aria: 'Temperatura CPU',
-        col: monZones([[T.cpu_temp_warn, 'var(--ok)'], [T.cpu_temp_crit, 'var(--warn)'], [T.temp_max, 'var(--crit)']]),
+        v: t, min: T.temp_min, max: T.temp_max, unit: '°C', dec: t != null && t % 1 ? 1 : 0, aria: 'Temperatura CPU',
+        marks: tpk ? [tpk.v] : [], thr: [[T.cpu_temp_warn, 'var(--warn)'], [T.cpu_temp_crit, 'var(--crit)']],
+        col: monScale(T.temp_min, T.cpu_temp_warn, T.cpu_temp_crit),
         vcls: tc === 'ok' ? '' : tc,
       }), '<span class="mn-small mn-c">soglie ' + T.cpu_temp_warn + ' / ' + T.cpu_temp_crit + ' °C</span>', H.cpu_temp) +
       tile('RAM', monGauge({
-        v: mp, max: 100, unit: '%', solid: true, aria: 'RAM',
-        col: (x) => (x >= T.memory ? 'var(--warn)' : 'var(--ac)'), vcls: mp != null && mp >= T.memory ? 'warn' : '',
+        v: mp, max: 100, unit: '%', aria: 'RAM', marks: mpk ? [mpk.v] : [],
+        thr: [[T.memory, 'var(--warn)']], col: monScale(0, T.memory, null), vcls: mp != null && mp >= T.memory ? 'warn' : '',
       }), '<span class="mn-small mn-c">' + monNum(mu, 1) + ' di ' + monNum(mu != null && mf != null ? mu + mf : null, 1) + ' GB</span>', H.memory) +
       tile('Disco', monGauge({
-        v: dp, max: 100, unit: '%', n: 30, gap: 0.38, aria: 'Disco',
-        col: monZones([[T.disk, 'var(--ac)'], [100, 'var(--warn)']]), vcls: dp != null && dp >= T.disk ? 'warn' : '',
+        v: dp, max: 100, unit: '%', aria: 'Disco',
+        thr: [[T.disk, 'var(--warn)']], col: monScale(0, T.disk, null), vcls: dp != null && dp >= T.disk ? 'warn' : '',
       }), '<span class="mn-small mn-c">' + monNum(df) + ' GB liberi</span>', H.disk_use) +
       '</div>' +
       (issues.length ? '<div class="mn-card"><h2 class="mn-h2">Da guardare</h2>' + lst + '</div>' : '') +
@@ -16350,7 +16381,7 @@ class MonitorCard extends HTMLElement {
         ? '<div class="mn-card"><h2 class="mn-h2">App più pesanti</h2><div class="mn-pa">' +
         apps.map((x) => {
           const v = this._num(x.mem);
-          return '<span>' + mgddEsc(x.name.replace(/ \(Full Access\)| with Video Streaming/i, '')) + '</span>' + monLin(v, 25, 14, (x) => (x >= 20 ? 'var(--warn)' : monRamp('var(--ac)', 'var(--vi)', 0, 25)(x))) + '<span class="r">' + monNum(v, 1) + ' %</span>';
+          return '<span>' + mgddEsc(x.name.replace(/ \(Full Access\)| with Video Streaming/i, '')) + '</span>' + monLin(v, 25, 14, monScale(0, 20, null)) + '<span class="r">' + monNum(v, 1) + ' %</span>';
         }).join('') + '</div></div>'
         : '') +
       (sc
@@ -16802,7 +16833,7 @@ const MON_STYLES =
   '.mn-tbl{overflow-x:auto;margin:0 -4px}' +
   '.mn table{width:100%;border-collapse:collapse;font-size:13px;min-width:720px}' +
   '.mn table.sm{min-width:440px}' +
-  '.mn th{text-align:left;color:var(--fa);font-size:12px;font-weight:500;padding:8px 10px}.mn th.w30{width:30%}' +
+  '.mn th{text-align:left;color:var(--fa);font-size:12px;font-weight:500;padding:8px 10px}.mn th.w30{width:30%}.mn th.w25{width:25%}' +
   '.mn td{padding:9px 10px;border-top:1px solid var(--bd);vertical-align:top}.mn td.nm{font-weight:500}' +
   '.mn tr.rest td{color:var(--mu)}' +
   '.mn tbody tr[data-more]:hover td{background:var(--in)}' +

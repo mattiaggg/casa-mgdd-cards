@@ -228,6 +228,7 @@
       return { mean: base, max: base + 9 + (i === 12 ? 20 : 0) };
     }, 24);
     const tempSeries = hourly((i) => ({ mean: 60 + 5 * Math.sin(i / 4), max: 66 + 6 * Math.sin(i / 4) + (i === 12 ? 4 : 0) }), 24);
+    const memSeries = hourly((i) => ({ mean: 25 + 3 * Math.sin(i / 5), max: 28 + 3 * Math.sin(i / 5) + (i === 15 ? 6 : 0) }), 24);
     const day0 = new Date();
     day0.setHours(0, 0, 0, 0);
     const daily = (n, fn) => {
@@ -259,6 +260,7 @@
         msg.statistic_ids.forEach((id) => {
           if (id === 'sensor.system_monitor_processor_use') out[id] = cpuSeries;
           if (id === 'sensor.system_monitor_processor_temperature') out[id] = tempSeries;
+          if (id === 'sensor.system_monitor_memory_usage') out[id] = memSeries;
           if (id === 'sensor.backup_dimensione_ultimo_backup_automatico_riuscito') out[id] = sizeSeries;
           if (id === 'sensor.speedtest_scarica') out[id] = downSeries;
           if (id === 'sensor.speedtest_carica') out[id] = upSeries;
