@@ -14,7 +14,7 @@
  * casa-mgdd-purifier-tile-card, casa-mgdd-temperature-card,
  * casa-mgdd-robot-schedule-card, casa-mgdd-schedules-card.
  *
- * Version: 1.125.6
+ * Version: 1.125.7
  */
 
 // Inter, chiesto una volta sola per pagina.
@@ -13292,6 +13292,7 @@ const LD_DEFAULTS = {
   rete: 'sensor.powerwall3_site_power',
   soc: 'sensor.powerwall3_charge',
   batteria_kw: 'sensor.powerwall3_battery_power',
+  prodotto: 'sensor.powerwall3_solar_export_today', // kWh di sole di oggi (block sole)
 };
 
 const LD_METEO = {
@@ -13375,6 +13376,8 @@ class LaundryCard extends HTMLElement {
       this.addEventListener('pointermove', (e) => ldCvMove(this, e));
       this.addEventListener('pointerdown', (e) => ldCvMove(this, e));
       this.addEventListener('pointerleave', () => { if (this._ldCvEl) this._ldCvEl.classList.remove('ldp-cv-on'); this._ldCvEl = null; });
+      // "Come si calcola" (block sole) resta aperto tra un ridisegno e l'altro
+      this.addEventListener('toggle', (e) => { if (e.target && e.target.classList && e.target.classList.contains('lds-come')) this._ldsCome = e.target.open; }, true);
     }
     // esito dell'invio dalla pagina del programma: si ridisegna la testata
     if (!this._invL && this.config.block === 'pagina' && this.config.programma) {
@@ -13410,7 +13413,7 @@ class LaundryCard extends HTMLElement {
       const s = hass.states[id];
       out += id + '=' + (s ? s.state + '@' + s.last_updated : 'x') + ';';
     }
-    const live = c.block === 'batteria' || c.block === 'pagina' ? [c.solare, c.casa, c.rete, c.soc, c.batteria_kw] : [];
+    const live = c.block === 'batteria' || c.block === 'pagina' ? [c.solare, c.casa, c.rete, c.soc, c.batteria_kw] : c.block === 'sole' ? [c.prodotto] : [];
     const aeg = c.block === 'pagina' && c.programma ? [LP_E.conn, LP_E.rc, LP_E.stato, LP_E.tte, LP_E.ritardo, LP_E.impostazioni] : [];
     return out + mgddStatesSig(hass, live.concat([c.soglia], aeg)) + (hass.themes && hass.themes.darkMode ? 'D' : 'L');
   }
@@ -13452,7 +13455,7 @@ class LaundryCard extends HTMLElement {
     const fn = LD_BLOCKS[b];
     const dark = !!(this._hass.themes && this._hass.themes.darkMode);
     const inner = fn ? fn.call(this) : '<ha-card class="ld-c"><div class="ld-sub">blocco non valido: ' + mgddEsc(b) + '</div></ha-card>';
-    mgddPaint(this, b === 'pagina' ? LD_STYLES_PAGINA : LD_STYLES, '<div class="ldq' + (dark ? ' ld-dark' : '') + '">' + inner + '</div>');
+    mgddPaint(this, b === 'pagina' ? LD_STYLES_PAGINA : b === 'sole' ? LD_STYLES_SOLE : LD_STYLES, '<div class="ldq' + (dark ? ' ld-dark' : '') + '">' + inner + '</div>');
     // ingresso una volta sola, quando c'e' il piano; nessuna ripetizione se la card
     // si ricostruisce subito dopo (come la monitor card dalla v1.112.1)
     if (b === 'pagina' && !this._mgddIntro && this._piano('giorni')) {
@@ -14057,22 +14060,23 @@ const LD_PAGINA = {
         '</div><span class="ld-tiny">' + (cop == null ? '—' : 'copre il ' + cop + '%') + '</span>' +
         lav + '</div>';
     }).join('');
-    // Quanto fidarsi dei kWh previsti: errore medio degli ultimi giorni e verso dello scarto.
-    // Sostituisce il grafico "Quanto ci prende la stima" (fino alla 1.102.x).
+    return this._card('', label, '<div class="ldp-wk-r"><span class="ld-tiny">sole previsto · quanta parte dei consumi fissi copre</span>' + LD_PAGINA._affidabilita.call(this) + '</div>',
+      '<div class="ldp-week" style="--ldp-n:' + g.length + '">' + tiles + '</div>');
+  },
+
+  // Quanto fidarsi dei kWh previsti: errore medio degli ultimi giorni e verso dello scarto.
+  // Sostituisce il grafico "Quanto ci prende la stima" (fino alla 1.102.x). Anche nel blocco `sole`.
+  _affidabilita() {
     const acc = this._piano('accuratezza') || {};
     const ag = (acc.giorni || []).filter((x) => (Number(x.reale) || 0) > 0);
-    let aff = '';
-    if (acc.errore_pct != null && ag.length) {
-      const err = Math.round(acc.errore_pct);
-      const re = ag.reduce((t, x) => t + Number(x.reale), 0);
-      const bias = (ag.reduce((t, x) => t + (Number(x.stima) || 0), 0) - re) / re;
-      const sopra = ag.filter((x) => (Number(x.stima) || 0) > Number(x.reale)).length;
-      const verso = bias > 0.15 ? ' · spesso ottimista' : bias < -0.15 ? ' · spesso pessimista' : '';
-      const tip = 'Ultimi ' + ag.length + ' giorni: la stima di iLMeteo ha sbagliato in media del ' + err + '%, ed è stata sopra il prodotto reale ' + sopra + ' volte su ' + ag.length + '.';
-      aff = '<span class="ld-pill ld-p' + (err <= 20 ? 'g' : err <= 45 ? 'a' : 'r') + ' ldp-aff" title="' + mgddEsc(tip) + '">stima ±' + err + '%' + verso + '</span>';
-    }
-    return this._card('', label, '<div class="ldp-wk-r"><span class="ld-tiny">sole previsto · quanta parte dei consumi fissi copre</span>' + aff + '</div>',
-      '<div class="ldp-week" style="--ldp-n:' + g.length + '">' + tiles + '</div>');
+    if (acc.errore_pct == null || !ag.length) return '';
+    const err = Math.round(acc.errore_pct);
+    const re = ag.reduce((t, x) => t + Number(x.reale), 0);
+    const bias = (ag.reduce((t, x) => t + (Number(x.stima) || 0), 0) - re) / re;
+    const sopra = ag.filter((x) => (Number(x.stima) || 0) > Number(x.reale)).length;
+    const verso = bias > 0.15 ? ' · spesso ottimista' : bias < -0.15 ? ' · spesso pessimista' : '';
+    const tip = 'Ultimi ' + ag.length + ' giorni: la stima di iLMeteo ha sbagliato in media del ' + err + '%, ed è stata sopra il prodotto reale ' + sopra + ' volte su ' + ag.length + '.';
+    return '<span class="ld-pill ld-p' + (err <= 20 ? 'g' : err <= 45 ? 'a' : 'r') + ' ldp-aff" title="' + mgddEsc(tip) + '">stima ±' + err + '%' + verso + '</span>';
   },
 
   gemini() {
@@ -16448,39 +16452,47 @@ class MonitorCard extends HTMLElement {
     const word = (cls, tx) => '<span class="mn-small mn-' + cls + 't">' + tx + '</span>';
     const rcls = rtt == null ? '' : rtt > T.rtt_crit ? 'crit' : rtt > T.rtt_warn ? 'warn' : 'ok';
     const sdT = sdS ? Date.parse(sdS.last_updated) : null;
+    // v1.125.7: sul telefono le quattro card diventano tile 2x2 come quelle
+    // della pagina Sistema (titolo, gauge senza scritta, una riga sotto),
+    // invece di card strette dove titolo, stato e piede andavano a capo
+    const nw = this._narrow;
+    const tile = (more, title, right, body, fa, fb, cap, ids) =>
+      nw
+        ? '<div class="mn-card mn-pt" data-more="' + mgddEsc(more) + '"><span class="mn-small">' + title + '</span>' + body +
+          '<span class="mn-small mn-c">' + cap + '</span>' + this._id(ids) + '</div>'
+        : '<div class="mn-card" data-more="' + mgddEsc(more) + '">' + head(title, right) + body + foot(fa, fb) + this._id(ids) + '</div>';
+    const gz = (o, label) => monGauge(nw ? o : Object.assign({}, o, { label: label }));
+    const lowTx = low ? (low === 'crit' ? 'molto lento' : 'lento') : '';
     const conn =
-      '<section class="mn-grid gq" aria-label="Connettività">' +
-      '<div class="mn-card" data-more="' + mgddEsc(N.wan_ip) + '">' + head('Internet') +
-      '<span class="mn-b26 ' + (ip ? 'mn-okt' : 'mn-critt') + '">' + (ip ? 'online' : 'senza IP') + '</span>' +
-      foot('IP pubblico <strong>' + (ip ? mgddEsc(ip) : '—') + '</strong>', ipSince ? 'invariato da <strong>' + monDur(now - ipSince) + '</strong>' : '') +
-      this._id(N.wan_ip) + '</div>' +
-      '<div class="mn-card" data-more="' + mgddEsc(N.speed_down) + '">' +
-      head('Speedtest', low ? word(low, low === 'crit' ? 'molto lento' : 'lento') : mean7 != null ? word('ok', 'normale') : '') +
-      monGauge({
-        v: down, max: sMax, unit: 'Mbit/s', label: sdT ? 'download ' + monHM(sdT) : 'download', aria: 'Speedtest download', marks: mean7 != null ? [mean7] : [],
-        thr: mean7 ? [[mean7 * 0.25, 'var(--crit)'], [mean7 * 0.6, 'var(--warn)']] : [],
-        col: mean7 ? monScaleUp(down, mean7 * 0.6, mean7 * 0.25, 0, sMax) : monScale(0, null, null, sMax),
-        vcls: low === 'crit' ? 'crit' : low === 'warn' ? 'warn' : '',
-      }) +
-      foot('upload <strong>' + monNum(up) + '</strong> · ping <strong>' + monNum(ping) + ' ms</strong>',
-        mean7 != null ? 'media 7 g <strong>' + monNum(mean7) + ' Mbit/s</strong>' : '') +
-      this._id(N.speed_down + ' · _carica · _ping') + '</div>' +
-      '<div class="mn-card" data-more="' + mgddEsc(N.clients) + '">' + head('Client Wi-Fi e LAN', '<span class="mn-small">scala ' + cMax + '</span>') +
-      monGauge({
-        v: cl, max: cMax, label: 'connessi', aria: 'Client connessi', marks: peak ? [peak.v] : [],
-        col: monScale(0, null, null, cMax),
-      }) +
-      foot('ospiti <strong>' + monNum(this._num(N.guests)) + '</strong>', peak ? 'picco oggi <strong>' + monNum(peak.v) + '</strong> alle ' + monHM(peak.t) : '') +
-      this._id(N.clients + ' · ' + N.guests) + '</div>' +
-      '<div class="mn-card" data-more="' + mgddEsc(N.gateway_rtt) + '">' +
-      head(mgddEsc(N.gateway_name), gwOn === 'on' ? word('ok', 'raggiungibile') : word('crit', 'non raggiungibile')) +
-      monGauge({
-        v: rtt, max: T.rtt_max, unit: 'ms', label: 'ping medio', aria: 'Ping ' + N.gateway_name,
-        thr: [[T.rtt_warn, 'var(--warn)'], [T.rtt_crit, 'var(--crit)']], col: monScale(0, T.rtt_warn, T.rtt_crit),
-        vcls: rcls === 'ok' ? '' : rcls,
-      }) +
-      foot('pacchetti persi <strong>' + monNum(this._num(N.gateway_loss), 1) + ' %</strong>', 'soglie <strong>' + T.rtt_warn + ' / ' + T.rtt_crit + ' ms</strong>') +
-      this._id(N.gateway_ping + ' · ' + N.gateway_rtt) + '</div>' +
+      '<section class="' + (nw ? 'mn-p2' : 'mn-grid gq') + '" aria-label="Connettività">' +
+      tile(N.wan_ip, 'Internet', '',
+        '<span class="mn-b26 ' + (ip ? 'mn-okt' : 'mn-critt') + (nw ? ' mn-pt-big' : '') + '">' + (ip ? 'online' : 'senza IP') + '</span>',
+        'IP pubblico <strong>' + (ip ? mgddEsc(ip) : '—') + '</strong>', ipSince ? 'invariato da <strong>' + monDur(now - ipSince) + '</strong>' : '',
+        ip ? mgddEsc(ip) + (ipSince ? '<br>da ' + monDur(now - ipSince) : '') : 'IP non disponibile', N.wan_ip) +
+      tile(N.speed_down, 'Speedtest', low ? word(low, lowTx) : mean7 != null ? word('ok', 'normale') : '',
+        gz({
+          v: down, max: sMax, unit: nw ? 'Mb/s' : 'Mbit/s', aria: 'Speedtest download', marks: mean7 != null ? [mean7] : [],
+          thr: mean7 ? [[mean7 * 0.25, 'var(--crit)'], [mean7 * 0.6, 'var(--warn)']] : [],
+          col: mean7 ? monScaleUp(down, mean7 * 0.6, mean7 * 0.25, 0, sMax) : monScale(0, null, null, sMax),
+          vcls: low === 'crit' ? 'crit' : low === 'warn' ? 'warn' : '',
+        }, sdT ? 'download ' + monHM(sdT) : 'download'),
+        'upload <strong>' + monNum(up) + '</strong> · ping <strong>' + monNum(ping) + ' ms</strong>',
+        mean7 != null ? 'media 7 g <strong>' + monNum(mean7) + ' Mbit/s</strong>' : '',
+        (low ? '<span class="mn-' + low + 't">' + lowTx + '</span> · ' : '') + (mean7 != null ? 'media ' + monNum(mean7) : 'upload ' + monNum(up)),
+        N.speed_down + ' · _carica · _ping') +
+      tile(N.clients, nw ? 'Client' : 'Client Wi-Fi e LAN', '<span class="mn-small">scala ' + cMax + '</span>',
+        gz({ v: cl, max: cMax, aria: 'Client connessi', marks: peak ? [peak.v] : [], col: monScale(0, null, null, cMax) }, 'connessi'),
+        'ospiti <strong>' + monNum(this._num(N.guests)) + '</strong>', peak ? 'picco oggi <strong>' + monNum(peak.v) + '</strong> alle ' + monHM(peak.t) : '',
+        peak ? 'picco ' + monNum(peak.v) + ' alle ' + monHM(peak.t) : 'connessi', N.clients + ' · ' + N.guests) +
+      tile(N.gateway_rtt, nw ? 'Ping gateway' : mgddEsc(N.gateway_name), gwOn === 'on' ? word('ok', 'raggiungibile') : word('crit', 'non raggiungibile'),
+        gz({
+          v: rtt, max: T.rtt_max, unit: 'ms', aria: 'Ping ' + N.gateway_name,
+          thr: [[T.rtt_warn, 'var(--warn)'], [T.rtt_crit, 'var(--crit)']], col: monScale(0, T.rtt_warn, T.rtt_crit),
+          vcls: rcls === 'ok' ? '' : rcls,
+        }, 'ping medio'),
+        'pacchetti persi <strong>' + monNum(this._num(N.gateway_loss), 1) + ' %</strong>', 'soglie <strong>' + T.rtt_warn + ' / ' + T.rtt_crit + ' ms</strong>',
+        gwOn === 'on' ? monNum(this._num(N.gateway_loss), 1) + ' % persi' : '<span class="mn-critt">non raggiungibile</span>',
+        N.gateway_ping + ' · ' + N.gateway_rtt) +
       '</section>';
 
     // UniFi
@@ -16643,19 +16655,25 @@ class MonitorCard extends HTMLElement {
     const others = sc.devRows.slice(12);
     // la barra dice quante entita' del dispositivo sono giu': piena = dispositivo muto
     const vcol = { verificare: 'var(--crit)', atteso: 'var(--ac)', ferma: 'var(--gr)' };
+    // v1.125.7: sul telefono tre colonne (il "da quanto" va sotto il nome e la
+    // barra sparisce): con quattro la colonna Giudizio usciva dallo schermo
+    const nw = this._narrow;
+    const daTx = (r) => (r.verdict === 'ferma' ? 'oltre ' + ((this.config.unavailable_watch || {}).worked_days || 7) + ' g' : isFinite(r.since) ? monDur(now - r.since) : '—');
+    const nTx = (r) => '<span>' + r.n + (r.tot > r.n ? ' <span class="mn-fa">/' + r.tot + '</span>' : '') + '</span>';
     const rows = shown.map((r) =>
-      '<tr data-more="' + mgddEsc(r.ids[0]) + '"><td>' + mgddEsc(r.name) + '</td><td><div class="mn-mbar">' +
-      monLin(r.n, Math.max(r.tot, r.n), 16, () => vcol[r.verdict] || 'var(--gr)') +
-      '<span>' + r.n + (r.tot > r.n ? ' <span class="mn-fa">/' + r.tot + '</span>' : '') + '</span></div></td>' +
-      '<td class="mn-mu nw">' + (r.verdict === 'ferma' ? 'oltre ' + ((this.config.unavailable_watch || {}).worked_days || 7) + ' g' : isFinite(r.since) ? monDur(now - r.since) : '—') + '</td><td class="nw">' + verd[r.verdict] + '</td></tr>'
+      nw
+        ? '<tr data-more="' + mgddEsc(r.ids[0]) + '"><td>' + mgddEsc(r.name) + '<span class="mn-dsub">da ' + daTx(r) + '</span></td><td class="nw">' + nTx(r) + '</td><td class="nw">' + verd[r.verdict] + '</td></tr>'
+        : '<tr data-more="' + mgddEsc(r.ids[0]) + '"><td>' + mgddEsc(r.name) + '</td><td><div class="mn-mbar">' +
+          monLin(r.n, Math.max(r.tot, r.n), 16, () => vcol[r.verdict] || 'var(--gr)') + nTx(r) + '</div></td>' +
+          '<td class="mn-mu nw">' + daTx(r) + '</td><td class="nw">' + verd[r.verdict] + '</td></tr>'
     ).join('') +
       (others.length
-        ? '<tr class="rest"><td colspan="4">+ ' + (others.length === 1 ? 'un altro dispositivo' : 'altri ' + others.length + ' dispositivi') + ', ' +
+        ? '<tr class="rest"><td colspan="' + (nw ? 3 : 4) + '">+ ' + (others.length === 1 ? 'un altro dispositivo' : 'altri ' + others.length + ' dispositivi') + ', ' +
           others.reduce((a, b) => a + b.n, 0) + ' entità</td></tr>'
         : '');
     const unavCard =
       '<div class="mn-card c12"><div class="mn-row"><h2 class="mn-h2">Entità non disponibili per dispositivo</h2><span class="mn-note">' + sc.unav + ' totali</span></div>' +
-      '<div class="mn-tbl"><table class="sm"><thead><tr><th>Dispositivo</th><th>Entità</th><th>Da</th><th>Giudizio</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
+      '<div class="mn-tbl"><table class="sm"><thead><tr><th>Dispositivo</th><th>Entità</th>' + (nw ? '' : '<th>Da</th>') + '<th>Giudizio</th></tr></thead><tbody>' + rows + '</tbody></table></div>' +
       '<span class="mn-note">«Da verificare»: funzionava fino a poco fa, oppure è giù tutto il dispositivo. «Ferma da tempo»: nessun valore negli ultimi ' + ((this.config.unavailable_watch || {}).worked_days || 7) + ' giorni, non si segnala. «Parziale»: solo alcune entità, di solito sensori che si spengono con il dispositivo.</span>' +
       this._id('hass.states + registro entità/dispositivi') + '</div>';
 
@@ -16675,10 +16693,10 @@ class MonitorCard extends HTMLElement {
     // aggiornamenti
     const uU = sc.upd.unav.map((id) => String(this._name(id)).replace(/\s*(firmware|update)\s*(update)?\s*$/i, ''));
     const updCard =
-      '<div class="mn-card c12"><h2 class="mn-h2">Aggiornamenti</h2><div class="mn-cnt">' +
+      '<div class="mn-card c12"><h2 class="mn-h2">Aggiornamenti</h2><div class="mn-cnt c3">' +
       '<div class="mn-box"><span class="k">Disponibili</span><span class="n ' + (sc.upd.on.length ? 'mn-warnt' : '') + '">' + sc.upd.on.length + '</span></div>' +
       '<div class="mn-box"><span class="k">Aggiornati</span><span class="n">' + sc.upd.off + '</span></div>' +
-      '<div class="mn-box"><span class="k">Non disponibili</span><span class="n ' + (uU.length ? 'mn-warnt' : '') + '">' + uU.length + '</span></div></div>' +
+      '<div class="mn-box"><span class="k">' + (nw ? 'Non disp.' : 'Non disponibili') + '</span><span class="n ' + (uU.length ? 'mn-warnt' : '') + '">' + uU.length + '</span></div></div>' +
       (sc.upd.on.length ? '<ul class="mn-list">' + sc.upd.on.map((id) => '<li data-more="' + mgddEsc(id) + '"><span>' + mgddEsc(String(this._attr(id, 'title') || this._name(id))) + '</span><span class="mn-warnt nw">' + mgddEsc((this._attr(id, 'installed_version') || '') + ' → ' + (this._attr(id, 'latest_version') || '')) + '</span></li>').join('') + '</ul>' : '') +
       (uU.length ? '<span class="mn-note">Non disponibili: ' + mgddEsc(uU.join(', ')) + '.</span>' : '') +
       this._id('states.update (' + (sc.upd.on.length + sc.upd.off + sc.upd.unav.length) + ')') + '</div>';
@@ -16719,36 +16737,47 @@ class MonitorCard extends HTMLElement {
     // v1.125.5: stesso disegno della pagina Sistema (40 tacche, niente arco
     // continuo, sfumatura blu→viola al posto del verde, giallo/rosso solo per
     // avvisare) e piede a colonne con i numeri in grassetto
-    const sum = (title, small, g, det) =>
-      '<div class="mn-card mn-sum"><div class="mn-row"><h2 class="mn-h2s">' + title + '</h2><span class="mn-small">' + small + '</span></div>' + g +
-      '<div class="mn-kv mn-foot">' + det.map((x) => '<span>' + x + '</span>').join('') + '</div></div>';
+    // v1.125.7: sul telefono tile 2x2 come la pagina Sistema (titolo, gauge
+    // senza scritta, una riga sotto); prima titolo, totale e piede andavano a capo
+    const sum = (title, small, o, label, det, cap) =>
+      nw
+        ? '<div class="mn-card mn-pt"><span class="mn-small">' + title + '</span>' + monGauge(o) + '<span class="mn-small mn-c">' + cap + '</span></div>'
+        : '<div class="mn-card mn-sum"><div class="mn-row"><h2 class="mn-h2s">' + title + '</h2><span class="mn-small">' + small + '</span></div>' +
+          monGauge(Object.assign({}, o, { label: label })) +
+          '<div class="mn-kv mn-foot">' + det.map((x) => '<span>' + x + '</span>').join('') + '</div></div>';
     const bn = (n, tx, cls) => '<strong' + (n && cls ? ' class="' + cls + '"' : '') + '>' + monNum(n) + '</strong> ' + tx;
+    const cn = (n, tx, cls) => (n && cls ? '<span class="' + cls + '">' + monNum(n) + ' ' + tx + '</span>' : monNum(n) + ' ' + tx);
     const avail = tot ? (100 * (tot - sc.unav)) / tot : null;
     const nLowB = sc.batt.length - okB;
     const nCritB = sc.batt.filter((b) => b.val < T.battery_crit).length;
     const summary =
-      '<section class="mn-grid gq" aria-label="Riepilogo">' +
-      sum('Da fare', 'per priorità', monGauge({
+      '<section class="' + (nw ? 'mn-p2' : 'mn-grid gq') + '" aria-label="Riepilogo">' +
+      sum('Da fare', 'per priorità', {
         v: issues.length, max: Math.max(1, issues.length), unit: issues.length === 1 ? 'voce' : 'voci', aria: 'Voci da fare',
         segs: [[nA, 'var(--crit)'], [nM, 'var(--warn)'], [nB, 'var(--gr)']],
-        label: issues.length ? '' : 'niente da fare',
         vcls: nA ? 'crit' : nM ? 'warn' : '',
-      }), ['<span class="mn-dotk a"></span>alta <strong>' + nA + '</strong>', '<span class="mn-dotk m"></span>media <strong>' + nM + '</strong>',
-        '<span class="mn-dotk b"></span>bassa <strong>' + nB + '</strong>']) +
-      sum('Entità disponibili', monNum(tot), monGauge({
+      }, issues.length ? '' : 'niente da fare',
+      ['<span class="mn-dotk a"></span>alta <strong>' + nA + '</strong>', '<span class="mn-dotk m"></span>media <strong>' + nM + '</strong>',
+        '<span class="mn-dotk b"></span>bassa <strong>' + nB + '</strong>'],
+      '<span class="mn-dotk a"></span>' + nA + ' <span class="mn-dotk m"></span>' + nM + ' <span class="mn-dotk b"></span>' + nB) +
+      sum('Entità disponibili', monNum(tot), {
         v: avail, max: 100, unit: '%', dec: 1, aria: 'Entità disponibili',
-        label: monNum(tot - sc.unav) + ' di ' + monNum(tot),
         thr: [[80, 'var(--crit)'], [95, 'var(--warn)']], col: monScaleUp(avail, 95, 80),
         vcls: avail == null ? '' : avail < 80 ? 'crit' : avail < 95 ? 'warn' : '',
-      }), [bn(sc.unav, 'non disponibili'), bn(sc.unknown, 'sconosciute')]) +
-      sum('Aggiornamenti', monNum(nUpd), monGauge({
-        v: sc.upd.off, max: Math.max(1, nUpd), label: 'aggiornati su ' + nUpd, aria: 'Aggiornamenti installati',
+      }, monNum(tot - sc.unav) + ' di ' + monNum(tot),
+      [bn(sc.unav, 'non disponibili'), bn(sc.unknown, 'sconosciute')], monNum(sc.unav) + ' non disponibili') +
+      sum('Aggiornamenti', monNum(nUpd), {
+        v: sc.upd.off, max: Math.max(1, nUpd), aria: 'Aggiornamenti installati',
         col: sc.upd.on.length ? () => 'var(--warn)' : monScale(0, null, null, Math.max(1, nUpd)), vcls: sc.upd.on.length ? 'warn' : '',
-      }), [bn(sc.upd.on.length, 'da installare', 'mn-warnt'), bn(sc.upd.unav.length, 'non disponibili', 'mn-warnt')]) +
-      sum('Batterie', monNum(sc.batt.length), monGauge({
-        v: okB, max: Math.max(1, sc.batt.length), label: 'sopra il ' + T.battery_low + ' %', aria: 'Batterie sopra il ' + T.battery_low + ' %',
+      }, 'aggiornati su ' + nUpd,
+      [bn(sc.upd.on.length, 'da installare', 'mn-warnt'), bn(sc.upd.unav.length, 'non disponibili', 'mn-warnt')],
+      sc.upd.on.length ? cn(sc.upd.on.length, 'da installare', 'mn-warnt') : 'su ' + nUpd + (sc.upd.unav.length ? ' · ' + cn(sc.upd.unav.length, 'non disp.', 'mn-warnt') : '')) +
+      sum('Batterie', monNum(sc.batt.length), {
+        v: okB, max: Math.max(1, sc.batt.length), aria: 'Batterie sopra il ' + T.battery_low + ' %',
         col: nCritB ? () => 'var(--crit)' : monScale(0, null, null, Math.max(1, sc.batt.length)), vcls: nCritB ? 'crit' : '',
-      }), [bn(nLowB, 'sotto il ' + T.battery_low + ' %', 'mn-warnt'), bn(nCritB, 'sotto il ' + T.battery_crit + ' %', 'mn-critt')]) +
+      }, 'sopra il ' + T.battery_low + ' %',
+      [bn(nLowB, 'sotto il ' + T.battery_low + ' %', 'mn-warnt'), bn(nCritB, 'sotto il ' + T.battery_crit + ' %', 'mn-critt')],
+      nCritB ? cn(nCritB, 'sotto il ' + T.battery_crit + ' %', 'mn-critt') : cn(nLowB, 'sotto il ' + T.battery_low + ' %', 'mn-warnt')) +
       '</section>';
 
     return (
@@ -16857,7 +16886,7 @@ const MON_STYLES =
   '.mn-hist{display:flex;align-items:flex-end;gap:4px;height:44px}.mn-hist i{flex:1;border-radius:3px}' +
   '.mn-tbl{overflow-x:auto;margin:0 -4px}' +
   '.mn table{width:100%;border-collapse:collapse;font-size:13px;min-width:720px}' +
-  '.mn table.sm{min-width:440px}' +
+  '.mn table.sm{min-width:440px}.mn-narrow table.sm{min-width:0}.mn-narrow table.sm td,.mn-narrow table.sm th{padding-left:6px;padding-right:6px}' +
   '.mn th{text-align:left;color:var(--fa);font-size:12px;font-weight:500;padding:8px 10px}.mn th.w30{width:30%}.mn th.w25{width:25%}' +
   '.mn td{padding:9px 10px;border-top:1px solid var(--bd);vertical-align:top}.mn td.nm{font-weight:500}' +
   '.mn tr.rest td{color:var(--mu)}' +
@@ -16884,7 +16913,7 @@ const MON_STYLES =
   '.mn-dc span{font-size:11px;color:var(--fa)}' +
   '.mn-dbar{width:100%;height:118px;display:flex;align-items:flex-end;gap:3px}.mn-dbar i{flex:1;border-radius:3px 3px 0 0;min-height:2px}' +
   '.mn-list{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:8px;font-size:13px}' +
-  '.mn-list li{display:flex;justify-content:space-between;gap:12px;align-items:baseline}' +
+  '.mn-list li{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 12px;align-items:baseline}.mn-list li>span:last-child{margin-left:auto;text-align:right}' +
   '.mn-list li>span:first-child{min-width:0}.mn .nw{white-space:nowrap}' +
   // manutenzione
   '.mn-card.mn-todo{padding:16px 18px;flex-direction:row;flex-wrap:wrap;align-items:center;gap:16px}' +
@@ -16905,7 +16934,7 @@ const MON_STYLES =
   '.mn-banner .t{font-size:15px;font-weight:600}.mn-banner .d{font-size:13px}' +
   '.mn-banner.ok{background:var(--okbg);color:var(--okt)}.mn-banner.warn{background:var(--warnbg);color:var(--warnt)}.mn-banner.crit{background:var(--critbg);color:var(--critt)}' +
   '.mn-p2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}' +
-  '.mn-card.mn-pt{padding:14px;gap:6px}' +
+  '.mn-card.mn-pt{padding:14px;gap:6px}.mn-pt-big{flex:1;display:flex;align-items:center;justify-content:center}.mn-dsub{display:block;font-size:11.5px;color:var(--fa);margin-top:1px}' +
   '.mn-pv{font-size:28px;font-weight:700;line-height:1.1}.mn-pv span{font-size:14px;font-weight:500;color:var(--mu)}' +
   '.mn-pv.warn{color:var(--warnt)}.mn-pv.crit{color:var(--critt)}' +
   '.mn-pi{display:flex;gap:10px;align-items:flex-start}.mn-pi>i{margin-top:6px;width:8px;height:8px;border-radius:50%;flex:none}' +
@@ -16922,7 +16951,7 @@ const MON_STYLES =
   '.mn-alert i{width:8px;height:8px;border-radius:50%;background:var(--warn);align-self:center}' +
   '.mn-alert .t{font-size:14px;font-weight:600}.mn-alert .d{font-size:13px;color:var(--tx)}.mn-alert .w{color:var(--warnt)}' +
   '.mn .mn-pnav button{flex:1;min-height:44px;display:flex;align-items:center;justify-content:center;border-radius:12px;border:1px solid var(--gr);font-size:14px}' +
-  '@media (max-width:600px){.mn-cnt{grid-template-columns:repeat(2,minmax(0,1fr))}.mn-bk3{grid-template-columns:repeat(3,minmax(0,1fr))}.mn-bk3 b{font-size:20px}}' +
+  '@media (max-width:600px){.mn-cnt{grid-template-columns:repeat(2,minmax(0,1fr))}.mn-cnt.c3{grid-template-columns:repeat(3,minmax(0,1fr))}.mn-bk3{grid-template-columns:repeat(3,minmax(0,1fr))}.mn-bk3 b{font-size:20px}}' +
   // gauge a tacche (v1.112): il numero scala con la larghezza del gauge (cqw)
   '.mn{--trk:rgba(255,255,255,.09)}.mn.mn-light{--trk:rgba(20,30,50,.1)}' +
   '.mn-gz{position:relative;width:100%;max-width:210px;margin:0 auto;container-type:inline-size}' +
@@ -16945,12 +16974,15 @@ const MON_STYLES =
   '.mn-gzrow>.mn-gz,.mn-gzrow>div[data-more]{flex:0 0 150px;margin:0}.mn-gzrow>div[data-more] .mn-gz{margin:0}' +
   '.mn-gzrow>.mn-bk,.mn-gzrow>.mn-bk3,.mn-gzrow>.mn-sp{flex:1 1 200px}' +
   '.mn-bk3.c2{grid-template-columns:repeat(2,minmax(0,1fr))}' +
+  // v1.125.7: sul telefono gauge e numeri restano affiancati (UPS, AdGuard)
+  '.mn-narrow .mn-gzrow{flex-wrap:nowrap;gap:14px}.mn-narrow .mn-gzrow>.mn-gz,.mn-narrow .mn-gzrow>div[data-more]{flex:0 0 130px}' +
+  '.mn-narrow .mn-gzrow>.mn-bk3,.mn-narrow .mn-gzrow>.mn-sp{flex:1 1 0;min-width:0}.mn-narrow .mn-bk3.c2{grid-template-columns:1fr}' +
   '.mn-gzpair{display:flex;justify-content:space-around;gap:8px}.mn-gzpair .mn-gz{margin:0}' +
   '.mn-c{text-align:center}' +
   '.mn-grid.gq{grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr))}' +
   '.mn-dotk{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:4px}' +
   '.mn-dotk.a{background:var(--crit)}.mn-dotk.m{background:var(--warn)}.mn-dotk.b{background:var(--gr)}' +
-  '.mn-bgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(100px,1fr));gap:8px}' +
+  '.mn-bgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(100px,1fr));gap:8px}.mn-narrow .mn-bgrid{grid-template-columns:repeat(3,minmax(0,1fr))}' +
   '.mn-bg{background:var(--in);border-radius:12px;padding:8px 6px;display:flex;flex-direction:column;align-items:center;gap:2px;min-width:0}' +
   '.mn-bg .nm{font-size:11.5px;color:var(--mu);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}' +
   '.mn-card.mn-pt .mn-gz{max-width:170px}' +
