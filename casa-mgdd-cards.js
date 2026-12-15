@@ -14,7 +14,7 @@
  * casa-mgdd-purifier-tile-card, casa-mgdd-temperature-card,
  * casa-mgdd-robot-schedule-card, casa-mgdd-schedules-card.
  *
- * Version: 1.125.5
+ * Version: 1.125.6
  */
 
 // Inter, chiesto una volta sola per pagina.
@@ -16837,6 +16837,7 @@ const MON_STYLES =
   '.mn-donut div{width:64px;height:64px;border-radius:50%;background:var(--card);display:flex;align-items:center;justify-content:center;font-size:18px;font-weight:700}' +
   '.mn-memtx{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mu)}' +
   '.mn strong{font-weight:600;color:var(--tx)}' +
+  '.mn strong.mn-okt{color:var(--okt)}.mn strong.mn-warnt{color:var(--warnt)}.mn strong.mn-critt{color:var(--critt)}' +
   '.mn-bar{height:10px;border-radius:5px;background:var(--bd);overflow:hidden}' +
   '.mn-bar i{display:block;height:100%;background:var(--ac);border-radius:inherit}' +
   '.mn-bar.s{height:6px;border-radius:3px}' +
