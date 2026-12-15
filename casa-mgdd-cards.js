@@ -14,7 +14,7 @@
  * casa-mgdd-purifier-tile-card, casa-mgdd-temperature-card,
  * casa-mgdd-robot-schedule-card, casa-mgdd-schedules-card.
  *
- * Version: 1.125.4
+ * Version: 1.125.5
  */
 
 // Inter, chiesto una volta sola per pagina.
@@ -14996,14 +14996,6 @@ function monLin(v, max, n, col) {
   return '<span class="mn-lin" aria-hidden="true">' + s + '</span>';
 }
 
-// Colore per fasce: [[fino a, colore], ...]; oltre l'ultima fascia vale l'ultima.
-function monZones(z) {
-  return (x) => {
-    for (let i = 0; i < z.length; i++) if (x <= z[i][0]) return z[i][1];
-    return z[z.length - 1][1];
-  };
-}
-
 // Sfumatura fra due colori lungo la scala (color-mix: iOS 16.2+, Chrome 111+).
 function monRamp(a, b, min, max) {
   return (x) => 'color-mix(in srgb,' + b + ' ' + Math.round(Math.max(0, Math.min(1, (x - min) / (max - min))) * 100) + '%,' + a + ')';
@@ -15011,9 +15003,18 @@ function monRamp(a, b, min, max) {
 
 // Colore unico dei gauge del sistema (v1.125.4): sfumatura blu→viola sotto la
 // soglia, poi giallo da warn e rosso da crit (null = soglia assente).
-function monScale(min, warn, crit) {
-  const ramp = monRamp('var(--ac)', 'var(--vi)', min, warn != null ? warn : crit);
+function monScale(min, warn, crit, max) {
+  const ramp = monRamp('var(--ac)', 'var(--vi)', min, warn != null ? warn : crit != null ? crit : max != null ? max : 100);
   return (x) => (crit != null && x >= crit ? 'var(--crit)' : warn != null && x >= warn ? 'var(--warn)' : ramp(x));
+}
+
+// Stessi colori per i gauge dove piu' alto e' meglio (batterie, disponibilita',
+// velocita'): sotto warn tutte le tacche gialle, sotto crit tutte rosse,
+// altrimenti la sfumatura blu→viola per posizione (v1.125.5, prima verde).
+function monScaleUp(v, warn, crit, min, max) {
+  if (v != null && crit != null && v < crit) return () => 'var(--crit)';
+  if (v != null && warn != null && v < warn) return () => 'var(--warn)';
+  return monRamp('var(--ac)', 'var(--vi)', min || 0, max != null ? max : 100);
 }
 
 class MonitorCard extends HTMLElement {
@@ -16143,7 +16144,7 @@ class MonitorCard extends HTMLElement {
       monGauge({
         v: age, max: 2 * T.backup_age, unit: 'h', dec: age != null && age < 10 ? 1 : 0, n: 24, size: 'md',
         label: 'dall’ultimo', aria: 'Ore dall’ultimo backup riuscito', txt: age != null && age >= 2 * T.backup_age ? '>' + 2 * T.backup_age : null,
-        col: monZones([[T.backup_age, 'var(--ok)'], [2 * T.backup_age, 'var(--crit)']]),
+        thr: [[T.backup_age, 'var(--crit)']], col: monScale(0, null, T.backup_age),
         vcls: age != null && age > T.backup_age ? 'crit' : '',
       }) +
       '<div class="mn-bk">' +
@@ -16396,12 +16397,13 @@ class MonitorCard extends HTMLElement {
 
   // ================= pagina RETE =================
 
-  // mezzo arco piccolo per CPU e RAM di un dispositivo UniFi
+  // gauge piccolo per CPU e RAM di un dispositivo UniFi: dalla v1.125.5 arco di
+  // 270° a 24 tacche come i gauge secondari (prima mezzo arco, CPU blu e RAM viola)
   _uGauge(label, v, dev) {
     const T = this.config.thresholds;
     return monGauge({
-      v: v, max: 100, unit: '%', label: label, aria: label + ' ' + dev, size: 'sm', start: 180, end: 360, n: 20,
-      col: monZones([[T.device_load, label === 'CPU' ? 'var(--ac)' : 'var(--vi)'], [100, 'var(--warn)']]),
+      v: v, max: 100, unit: '%', label: label, aria: label + ' ' + dev, size: 'sm', n: 24,
+      thr: [[T.device_load, 'var(--warn)']], col: monScale(0, T.device_load, null),
       vcls: v != null && v >= T.device_load ? 'warn' : '',
     });
   }
@@ -16438,36 +16440,46 @@ class MonitorCard extends HTMLElement {
     const cl = this._num(N.clients);
     const cMax = Math.max(20, Math.ceil((Math.max(cl || 0, peak ? peak.v : 0) * 1.25) / 10) * 10);
     const rtt = this._num(N.gateway_rtt);
+    // v1.125.5: stesse regole della pagina Sistema: titolo piccolo con lo stato
+    // a destra, gauge a 40 tacche senza lancetta, colori blu→viola / giallo /
+    // rosso, soglie come tacchetta sull'arco, piede a due colonne in fondo
+    const foot = (a, b) => '<div class="mn-kv mn-foot"><span>' + a + '</span><span>' + b + '</span></div>';
+    const head = (t, right) => '<div class="mn-row"><h2 class="mn-h2s">' + t + '</h2>' + (right || '') + '</div>';
+    const word = (cls, tx) => '<span class="mn-small mn-' + cls + 't">' + tx + '</span>';
+    const rcls = rtt == null ? '' : rtt > T.rtt_crit ? 'crit' : rtt > T.rtt_warn ? 'warn' : 'ok';
+    const sdT = sdS ? Date.parse(sdS.last_updated) : null;
     const conn =
       '<section class="mn-grid gq" aria-label="Connettività">' +
-      '<div class="mn-card" data-more="' + mgddEsc(N.wan_ip) + '"><span class="mn-txt">Internet</span>' +
+      '<div class="mn-card" data-more="' + mgddEsc(N.wan_ip) + '">' + head('Internet') +
       '<span class="mn-b26 ' + (ip ? 'mn-okt' : 'mn-critt') + '">' + (ip ? 'online' : 'senza IP') + '</span>' +
-      '<span class="mn-txt">' + (ip ? 'IP pubblico ' + mgddEsc(ip) + (ipSince ? ' · invariato da ' + monDur(now - ipSince) : '') : 'IP pubblico non disponibile') + '</span>' +
+      foot('IP pubblico <strong>' + (ip ? mgddEsc(ip) : '—') + '</strong>', ipSince ? 'invariato da <strong>' + monDur(now - ipSince) + '</strong>' : '') +
       this._id(N.wan_ip) + '</div>' +
-      '<div class="mn-card" data-more="' + mgddEsc(N.speed_down) + '"><div class="mn-row"><span class="mn-txt">Speedtest</span>' +
-      (low ? '<span class="mn-badge ' + low + '">' + (low === 'crit' ? 'molto lento' : 'lento') + '</span>' : '') + '</div>' +
+      '<div class="mn-card" data-more="' + mgddEsc(N.speed_down) + '">' +
+      head('Speedtest', low ? word(low, low === 'crit' ? 'molto lento' : 'lento') : mean7 != null ? word('ok', 'normale') : '') +
       monGauge({
-        v: down, max: sMax, unit: 'Mbit/s', label: 'download', aria: 'Speedtest download', marks: mean7 != null ? [mean7] : [], colv: true,
-        col: mean7 ? monZones([[mean7 * 0.25, 'var(--crit)'], [mean7 * 0.6, 'var(--warn)'], [sMax, 'var(--ac)']]) : () => 'var(--ac)',
+        v: down, max: sMax, unit: 'Mbit/s', label: sdT ? 'download ' + monHM(sdT) : 'download', aria: 'Speedtest download', marks: mean7 != null ? [mean7] : [],
+        thr: mean7 ? [[mean7 * 0.25, 'var(--crit)'], [mean7 * 0.6, 'var(--warn)']] : [],
+        col: mean7 ? monScaleUp(down, mean7 * 0.6, mean7 * 0.25, 0, sMax) : monScale(0, null, null, sMax),
         vcls: low === 'crit' ? 'crit' : low === 'warn' ? 'warn' : '',
       }) +
-      '<span class="mn-txt">↑ ' + monNum(up) + ' Mbit/s · ping ' + monNum(ping) + ' ms' + (sdS ? ' · ' + monWhen(Date.parse(sdS.last_updated)) : '') +
-      (mean7 != null ? '<br>▲ media 7 giorni ' + monNum(mean7) + ' Mbit/s' : '') + '</span>' +
+      foot('upload <strong>' + monNum(up) + '</strong> · ping <strong>' + monNum(ping) + ' ms</strong>',
+        mean7 != null ? 'media 7 g <strong>' + monNum(mean7) + ' Mbit/s</strong>' : '') +
       this._id(N.speed_down + ' · _carica · _ping') + '</div>' +
-      '<div class="mn-card" data-more="' + mgddEsc(N.clients) + '"><span class="mn-txt">Client Wi-Fi e LAN</span>' +
+      '<div class="mn-card" data-more="' + mgddEsc(N.clients) + '">' + head('Client Wi-Fi e LAN', '<span class="mn-small">scala ' + cMax + '</span>') +
       monGauge({
         v: cl, max: cMax, label: 'connessi', aria: 'Client connessi', marks: peak ? [peak.v] : [],
-        col: monRamp('var(--ac)', 'var(--ok)', 0, cMax),
+        col: monScale(0, null, null, cMax),
       }) +
-      '<span class="mn-txt">' + monNum(this._num(N.guests)) + ' ospiti' + (peak ? ' · ▲ picco oggi ' + monNum(peak.v) + ' alle ' + monHM(peak.t) : '') + '</span>' +
+      foot('ospiti <strong>' + monNum(this._num(N.guests)) + '</strong>', peak ? 'picco oggi <strong>' + monNum(peak.v) + '</strong> alle ' + monHM(peak.t) : '') +
       this._id(N.clients + ' · ' + N.guests) + '</div>' +
-      '<div class="mn-card" data-more="' + mgddEsc(N.gateway_rtt) + '"><span class="mn-txt">' + mgddEsc(N.gateway_name) + '</span>' +
+      '<div class="mn-card" data-more="' + mgddEsc(N.gateway_rtt) + '">' +
+      head(mgddEsc(N.gateway_name), gwOn === 'on' ? word('ok', 'raggiungibile') : word('crit', 'non raggiungibile')) +
       monGauge({
-        v: rtt, max: T.rtt_max, unit: 'ms', label: 'ping medio', aria: 'Ping ' + N.gateway_name, needle: true,
-        col: monZones([[T.rtt_warn, 'var(--ok)'], [T.rtt_crit, 'var(--warn)'], [T.rtt_max, 'var(--crit)']]),
-        vcls: rtt != null && rtt > T.rtt_crit ? 'crit' : rtt != null && rtt > T.rtt_warn ? 'warn' : '',
+        v: rtt, max: T.rtt_max, unit: 'ms', label: 'ping medio', aria: 'Ping ' + N.gateway_name,
+        thr: [[T.rtt_warn, 'var(--warn)'], [T.rtt_crit, 'var(--crit)']], col: monScale(0, T.rtt_warn, T.rtt_crit),
+        vcls: rcls === 'ok' ? '' : rcls,
       }) +
-      '<span class="mn-txt">' + monNum(this._num(N.gateway_loss), 1) + ' % pacchetti persi · ' + (gwOn === 'on' ? 'raggiungibile' : '<span class="mn-critt">non raggiungibile</span>') + '</span>' +
+      foot('pacchetti persi <strong>' + monNum(this._num(N.gateway_loss), 1) + ' %</strong>', 'soglie <strong>' + T.rtt_warn + ' / ' + T.rtt_crit + ' ms</strong>') +
       this._id(N.gateway_ping + ' · ' + N.gateway_rtt) + '</div>' +
       '</section>';
 
@@ -16503,8 +16515,10 @@ class MonitorCard extends HTMLElement {
         '<span class="mn-badge ' + (on === 'on' ? 'ok' : on === 'off' ? 'crit' : 'warn') + '">' + (on === 'on' ? 'da rete' : on === 'off' ? 'a batteria' : 'stato ignoto') + '</span></div>' +
         '<div class="mn-gzrow"><div data-more="' + mgddEsc(U.battery) + '">' +
         monGauge({
-          v: this._num(U.battery), max: 100, unit: '%', label: 'batteria', aria: 'Batteria UPS', size: 'md', colv: true,
-          col: monZones([[T.battery_crit, 'var(--crit)'], [T.battery_low, 'var(--warn)'], [100, 'var(--ok)']]),
+          v: this._num(U.battery), max: 100, unit: '%', label: 'batteria', aria: 'Batteria UPS', size: 'md', n: 24,
+          thr: [[T.battery_crit, 'var(--crit)'], [T.battery_low, 'var(--warn)']],
+          col: monScaleUp(this._num(U.battery), T.battery_low, T.battery_crit),
+          vcls: this._num(U.battery) == null ? '' : this._num(U.battery) < T.battery_crit ? 'crit' : this._num(U.battery) < T.battery_low ? 'warn' : '',
         }) + '</div>' +
         '<div class="mn-bk3 c2">' +
         '<div data-more="' + mgddEsc(U.runtime) + '"><span class="mn-small">Autonomia</span><b>' + monNum(this._num(U.runtime)) + ' <small>min</small></b></div>' +
@@ -16558,9 +16572,10 @@ class MonitorCard extends HTMLElement {
     const ag =
       '<div class="mn-card" data-more="' + mgddEsc(AG.queries) + '"><h2 class="mn-h2">AdGuard Home</h2>' +
       '<div class="mn-gzrow">' +
-      monGauge({ v: this._num(AG.ratio), max: 100, unit: '%', dec: 1, label: 'bloccate', aria: 'Query bloccate', size: 'md', solid: true, start: -90, end: 270, col: () => 'var(--vi)' }) +
+      // v1.125.5: arco a 24 tacche come gli altri gauge secondari (prima cerchio continuo viola)
+      monGauge({ v: this._num(AG.ratio), max: 100, unit: '%', dec: 1, label: 'bloccate', aria: 'Query bloccate', size: 'md', n: 24, col: monScale(0, null, null) }) +
       '<div class="mn-sp"><span><b>' + monNum(q) + '</b> <small>query oggi</small></span></div></div>' +
-      '<span class="mn-txt">tempo medio di risposta ' + monNum(this._num(AG.latency), 1) + ' ms · navigazione sicura ' + monNum(this._num(AG.safe)) + '</span>' +
+      '<div class="mn-kv mn-foot"><span>risposta media <strong>' + monNum(this._num(AG.latency), 1) + ' ms</strong></span><span>navigazione sicura <strong>' + monNum(this._num(AG.safe)) + '</strong></span></div>' +
       (q === 0 ? '<span class="mn-note mn-warnt">Nessuna query: forse AdGuard non è il DNS usato dalla rete.</span>' : '') +
       this._id(AG.queries + ' · ' + AG.ratio + ' · ' + AG.latency) + '</div>';
     const li = (name, id) => {
@@ -16684,8 +16699,8 @@ class MonitorCard extends HTMLElement {
       '<div class="mn-bgrid">' + shownB.map((b) =>
         '<div class="mn-bg" data-more="' + mgddEsc(b.id) + '" title="' + mgddEsc(b.name) + '">' +
         monGauge({
-          v: b.val, max: 100, unit: '%', size: 'sm', n: 16, aria: 'Batteria ' + b.name, colv: true,
-          col: monZones([[T.battery_crit, 'var(--crit)'], [T.battery_low, 'var(--warn)'], [100, 'var(--ok)']]),
+          v: b.val, max: 100, unit: '%', size: 'sm', n: 24, aria: 'Batteria ' + b.name,
+          col: monScaleUp(b.val, T.battery_low, T.battery_crit),
           vcls: b.val < T.battery_crit ? 'crit' : b.val < T.battery_low ? 'warn' : '',
         }) + '<span class="nm">' + mgddEsc(b.name) + '</span></div>'
       ).join('') + '</div>' +
@@ -16701,9 +16716,16 @@ class MonitorCard extends HTMLElement {
     const tot = sc.total || 0;
     const nUpd = sc.upd.on.length + sc.upd.off + sc.upd.unav.length;
     const okB = sc.batt.filter((b) => b.val >= T.battery_low).length;
+    // v1.125.5: stesso disegno della pagina Sistema (40 tacche, niente arco
+    // continuo, sfumatura blu→viola al posto del verde, giallo/rosso solo per
+    // avvisare) e piede a colonne con i numeri in grassetto
     const sum = (title, small, g, det) =>
       '<div class="mn-card mn-sum"><div class="mn-row"><h2 class="mn-h2s">' + title + '</h2><span class="mn-small">' + small + '</span></div>' + g +
-      '<span class="mn-small mn-c">' + det + '</span></div>';
+      '<div class="mn-kv mn-foot">' + det.map((x) => '<span>' + x + '</span>').join('') + '</div></div>';
+    const bn = (n, tx, cls) => '<strong' + (n && cls ? ' class="' + cls + '"' : '') + '>' + monNum(n) + '</strong> ' + tx;
+    const avail = tot ? (100 * (tot - sc.unav)) / tot : null;
+    const nLowB = sc.batt.length - okB;
+    const nCritB = sc.batt.filter((b) => b.val < T.battery_crit).length;
     const summary =
       '<section class="mn-grid gq" aria-label="Riepilogo">' +
       sum('Da fare', 'per priorità', monGauge({
@@ -16711,20 +16733,22 @@ class MonitorCard extends HTMLElement {
         segs: [[nA, 'var(--crit)'], [nM, 'var(--warn)'], [nB, 'var(--gr)']],
         label: issues.length ? '' : 'niente da fare',
         vcls: nA ? 'crit' : nM ? 'warn' : '',
-      }), '<span class="mn-dotk a"></span>alta ' + nA + ' · <span class="mn-dotk m"></span>media ' + nM + ' · <span class="mn-dotk b"></span>bassa ' + nB) +
+      }), ['<span class="mn-dotk a"></span>alta <strong>' + nA + '</strong>', '<span class="mn-dotk m"></span>media <strong>' + nM + '</strong>',
+        '<span class="mn-dotk b"></span>bassa <strong>' + nB + '</strong>']) +
       sum('Entità disponibili', monNum(tot), monGauge({
-        v: tot ? (100 * (tot - sc.unav)) / tot : null, max: 100, unit: '%', dec: 1, solid: true, aria: 'Entità disponibili',
-        label: monNum(tot - sc.unav) + ' di ' + monNum(tot), col: (x) => (x >= 95 ? 'var(--ok)' : x >= 80 ? 'var(--warn)' : 'var(--crit)'),
-      }), monNum(sc.unav) + ' non disponibili · ' + monNum(sc.unknown) + ' sconosciute') +
+        v: avail, max: 100, unit: '%', dec: 1, aria: 'Entità disponibili',
+        label: monNum(tot - sc.unav) + ' di ' + monNum(tot),
+        thr: [[80, 'var(--crit)'], [95, 'var(--warn)']], col: monScaleUp(avail, 95, 80),
+        vcls: avail == null ? '' : avail < 80 ? 'crit' : avail < 95 ? 'warn' : '',
+      }), [bn(sc.unav, 'non disponibili'), bn(sc.unknown, 'sconosciute')]) +
       sum('Aggiornamenti', monNum(nUpd), monGauge({
         v: sc.upd.off, max: Math.max(1, nUpd), label: 'aggiornati su ' + nUpd, aria: 'Aggiornamenti installati',
-        col: () => 'var(--ok)', vcls: sc.upd.on.length ? 'warn' : '',
-      }), (sc.upd.on.length ? '<span class="mn-warnt">' + sc.upd.on.length + ' da installare</span>' : '0 da installare') +
-        ' · ' + (sc.upd.unav.length ? '<span class="mn-warnt">' + sc.upd.unav.length + ' non disponibili</span>' : '0 non disponibili')) +
+        col: sc.upd.on.length ? () => 'var(--warn)' : monScale(0, null, null, Math.max(1, nUpd)), vcls: sc.upd.on.length ? 'warn' : '',
+      }), [bn(sc.upd.on.length, 'da installare', 'mn-warnt'), bn(sc.upd.unav.length, 'non disponibili', 'mn-warnt')]) +
       sum('Batterie', monNum(sc.batt.length), monGauge({
         v: okB, max: Math.max(1, sc.batt.length), label: 'sopra il ' + T.battery_low + ' %', aria: 'Batterie sopra il ' + T.battery_low + ' %',
-        col: () => 'var(--ok)',
-      }), (sc.batt.length - okB) + ' sotto il ' + T.battery_low + ' % · ' + sc.batt.filter((b) => b.val < T.battery_crit).length + ' sotto il ' + T.battery_crit + ' %') +
+        col: nCritB ? () => 'var(--crit)' : monScale(0, null, null, Math.max(1, sc.batt.length)), vcls: nCritB ? 'crit' : '',
+      }), [bn(nLowB, 'sotto il ' + T.battery_low + ' %', 'mn-warnt'), bn(nCritB, 'sotto il ' + T.battery_crit + ' %', 'mn-critt')]) +
       '</section>';
 
     return (
@@ -16816,7 +16840,7 @@ const MON_STYLES =
   '.mn-bar{height:10px;border-radius:5px;background:var(--bd);overflow:hidden}' +
   '.mn-bar i{display:block;height:100%;background:var(--ac);border-radius:inherit}' +
   '.mn-bar.s{height:6px;border-radius:3px}' +
-  '.mn-kv{display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--mu)}' +
+  '.mn-kv{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 8px;font-size:13px;color:var(--mu)}' +
   '.mn-cnt{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}' +
   '.mn-box{background:var(--in);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:4px;min-width:0}' +
   '.mn-box .k{font-size:12px;color:var(--fa)}' +
@@ -16923,7 +16947,6 @@ const MON_STYLES =
   '.mn-gzpair{display:flex;justify-content:space-around;gap:8px}.mn-gzpair .mn-gz{margin:0}' +
   '.mn-c{text-align:center}' +
   '.mn-grid.gq{grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr))}' +
-  '.mn-card.mn-sum{gap:8px}' +
   '.mn-dotk{display:inline-block;width:8px;height:8px;border-radius:2px;margin-right:4px}' +
   '.mn-dotk.a{background:var(--crit)}.mn-dotk.m{background:var(--warn)}.mn-dotk.b{background:var(--gr)}' +
   '.mn-bgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(100px,1fr));gap:8px}' +
