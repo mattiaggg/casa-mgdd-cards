@@ -60,7 +60,6 @@
 <script src="../casa-mgdd-cards.js"></script>
 <script>
   const AQ = 'vacuum.aqua20_pro_ultra';
-  const L20 = 'vacuum.dreamebot_l20_ultra_complete';
   const T = (id, seg, mode) => [(seg.length ? seg : [null]).map((s, i) => Object.assign({ order: i + 1, cleaning_mode: mode }, s == null ? {} : { segment_id: s }))];
   const SC_AQ = {
     32: { id: 32, index: 1, name: 'Aspira + Lava', tasks: T(32, [], 3) },
@@ -69,11 +68,6 @@
     35: { id: 35, index: 4, name: 'Aspira tutta la casa', tasks: T(35, [], 0) },
     36: { id: 36, index: 5, name: 'Aspira Zona Notte', tasks: T(36, [10, 9, 8, 4, 1, 7], 0) },
     37: { id: 37, index: 6, name: 'Aspira Camera + Bagno', tasks: T(37, [1, 4], 0) },
-  };
-  const SC_L20 = {
-    32: { id: 32, index: 1, name: 'Aspira + Lava tutta la casa', tasks: T(32, [], 3) },
-    33: { id: 33, index: 2, name: 'Aspira tutta la casa', tasks: T(33, [], 0) },
-    34: { id: 34, index: 3, name: 'Aspira Zona giorno', tasks: T(34, [4], 0) },
   };
   const now = new Date();
   const wd = (now.getDay() + 6) % 7;
@@ -95,7 +89,6 @@
     const st = {};
     st[AQ] = { state: rob, attributes: { friendly_name: 'Aqua20 Pro Ultra', battery: rob === 'cleaning' ? 74 : 100, cleaning_progress: rob === 'cleaning' ? 42 : 0,
       shortcuts: Object.fromEntries(Object.entries(SC_AQ).map(([k, v]) => [k, Object.assign({}, v, { running: rob === 'cleaning' && k === '35' })])) } };
-    st[L20] = { state: 'docked', attributes: { friendly_name: 'DreameBot L20', battery: 100, shortcuts: SC_L20 } };
     st['sensor.programmazioni'] = { state: String(prog.filter((p) => p.on).length), attributes: { programmazioni: prog, saltate, attese, rinvii, durate: durate(), in_corso: rob === 'cleaning' ? { [AQ]: { r: 35, da: new Date(Date.now() - 25 * 60000).toISOString() } } : {}, aggiornato: new Date().toISOString() + Math.random() } };
     if (porta !== 'none') st['binary_sensor.porta_camera_contact'] = { state: porta, attributes: { friendly_name: 'Porta interna Camera', device_class: 'door' } };
     st['binary_sensor.porta_ingresso'] = { state: 'off', attributes: { friendly_name: 'Porta Ingresso', device_class: 'door' } };
@@ -116,7 +109,7 @@
     },
   });
   const card = document.createElement('casa-mgdd-robot-schedule-card');
-  card.setConfig({ robots: [{ entity: AQ, name: 'Aqua20 Ultra' }, { entity: L20, name: 'L20 Ultra' }], back: '/lovelace/0' });
+  card.setConfig({ robots: [{ entity: AQ, name: 'Aqua20 Ultra' }], back: '/lovelace/0' });
   document.getElementById('host').appendChild(card);
   const hc = document.createElement('ha-card');
   const tile = document.createElement('casa-mgdd-vacuum-card');

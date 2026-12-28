@@ -182,7 +182,7 @@
 
     // entita' non disponibili, raggruppate per dispositivo come a casa
     const un = [
-      ['dreame', 'DreameBot L20 Ultra Complete', 62, 140, 0.4],
+      ['dreame', 'Aqua20 Pro Ultra', 62, 140, 0.4],
       ['echo', 'Echo Plus di Mattia', 13, 20, 3],
       ['nous', 'Presa smart Nous', 11, 11, 6],
       ['meross', 'Presa smart Meross', 11, 11, 12],
@@ -288,7 +288,7 @@
     };
     const connection = {
       subscribeMessage: (cb) => {
-        setTimeout(() => cb({ type: 'current', notifications: { d1: { title: 'DreameBot L20 Ultra Complete', message: '### La spazzola laterale deve essere sostituita ![image](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAzwAAAM8CAYAAAC)' }, m1: { title: '⚠️ Sacile: Piogge probabili (domani)', message: "<table><tr><td><img src='https://example.org/logo.png' width='72'></td><td>&nbsp;Pioggia **moderata** dalle 14</td></tr></table>" } } }), 50);
+        setTimeout(() => cb({ type: 'current', notifications: { d1: { title: 'Aqua20 Pro Ultra', message: '### La spazzola laterale deve essere sostituita ![image](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAzwAAAM8CAYAAAC)' }, m1: { title: '⚠️ Sacile: Piogge probabili (domani)', message: "<table><tr><td><img src='https://example.org/logo.png' width='72'></td><td>&nbsp;Pioggia **moderata** dalle 14</td></tr></table>" } } }), 50);
         return Promise.resolve(() => {});
       },
     };

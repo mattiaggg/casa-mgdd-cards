@@ -14,7 +14,7 @@
  * casa-mgdd-purifier-tile-card, casa-mgdd-temperature-card,
  * casa-mgdd-robot-schedule-card, casa-mgdd-schedules-card.
  *
- * Version: 1.126.0
+ * Version: 1.126.1
  */
 
 // Inter, chiesto una volta sola per pagina.
@@ -12693,7 +12693,7 @@ class VacuumCard extends HTMLElement {
   }
 
   static getStubConfig() {
-    return { entity: 'vacuum.dreamebot_l20_ultra_complete', name: 'Dreame L20 Ultra' };
+    return { entity: 'vacuum.aqua20_pro_ultra', name: 'Dreame Aqua20 Ultra' };
   }
 
   set hass(hass) {
@@ -14938,7 +14938,7 @@ const MON_DEFAULTS = {
       'automation'], // le automazioni non disponibili hanno gia' la loro voce ALTA
     // Alexa: timer, sveglie e promemoria vanno a "non disponibile" quando non
     // ce n'e' nessuno in programma
-    exclude: 'iphone|ipad|dreamebot|_prossim[oa]_(timer|sveglia|promemoria)$|_next_(timer|alarm|reminder)$',
+    exclude: 'iphone|ipad|_prossim[oa]_(timer|sveglia|promemoria)$|_next_(timer|alarm|reminder)$',
   },
 };
 
@@ -22293,7 +22293,7 @@ window.customCards.push({
 // Config:
 //   layout: pagina (default, per una vista panel) | tile (per la home: tocco -> `vista`)
 //   vista: /lovelace/programmazioni          (dove porta la tile)
-//   robots: [{entity, name}]                  (per dire "L20 Ultra: nessuna")
+//   robots: [{entity, name}]                  (per dire "Aqua20 Ultra: nessuna")
 //   link: {robot, lavatrice, clima}           (pagine di programmazione, hanno un default)
 // Il gruppo dei condizionatori compare quando c'e' almeno una programmazione `clima`.
 // Banco: dev/programmazioni.html.

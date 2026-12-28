@@ -48,7 +48,6 @@
 <script src="../casa-mgdd-cards.js"></script>
 <script>
   const AQ = 'vacuum.aqua20_pro_ultra';
-  const L20 = 'vacuum.dreamebot_l20_ultra_complete';
   // programmazioni vere del 10/12/2026
   const ROBOT = [
     { id: 'pmxgljoaa', r: 32, n: 'Aspira + Lava', rn: 'Aqua20 Ultra', days: [6], ora: '11:45', on: true, casa: 'aspetta', oggi: true, avv: false, v: AQ, tipo: 'robot' },
@@ -66,7 +65,6 @@
     const st = {};
     const now = Date.now();
     st[AQ] = { state: 'docked', attributes: { friendly_name: 'Aqua20 Pro Ultra' } };
-    st[L20] = { state: 'docked', attributes: { friendly_name: 'DreameBot L20' } };
     st['sensor.programmazioni'] = { state: String(prog.filter((p) => p.on).length), attributes: { programmazioni: prog, saltate: [], attese, rinvii: [], aggiornato: String(Math.random()) } };
     const a = (id, s, at) => { st[id] = { state: s, attributes: {}, last_updated: at || new Date(now).toISOString() }; };
     const oggi2330 = new Date(); oggi2330.setHours(23, 30, 0, 0);
@@ -83,7 +81,7 @@
   }
   const hass = () => ({ states: states(), themes: { darkMode: dark }, callService: (d, s, x) => { log(d + '.' + s + ' ' + JSON.stringify(x)); return Promise.resolve(); } });
   const card = document.createElement('casa-mgdd-schedules-card');
-  card.setConfig({ robots: [{ entity: AQ, name: 'Aqua20 Ultra' }, { entity: L20, name: 'L20 Ultra' }] });
+  card.setConfig({ robots: [{ entity: AQ, name: 'Aqua20 Ultra' }] });
   document.getElementById('host').appendChild(card);
   const tile = document.createElement('casa-mgdd-schedules-card');
   tile.setConfig({ layout: 'tile', vista: '/lovelace/programmazioni' });
